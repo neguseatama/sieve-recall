@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sieve-recall"
+version = "0.1.0"
+description = "Local memory for AI work: design decisions and session checkpoints in one SQLite database, with human review and note drift observation"
+readme = "README.md"
+authors = [{ name = "Kai IWASAKI" }]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["sieve-redact>=0.14.0"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules"
+]
+
+[project.urls]
+Homepage = "https://github.com/neguseatama/sieve-recall"
+Repository = "https://github.com/neguseatama/sieve-recall.git"
+
+[project.scripts]
+sieve-recall = "sieve_recall:main"
+
+[tool.setuptools]
+py-modules = ["sieve_recall"]

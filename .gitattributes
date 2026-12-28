@@ -1,0 +1,5 @@
+# The bytes of the shipped files are observable: the drift digests compare
+# the note bytes as they sit on disk, and the JSON outputs pin the exact
+# bytes. A checkout must return the same bytes on every OS, so the files
+# are normalized on commit and always checked out with LF, never with CRLF.
+* text=auto eol=lf
