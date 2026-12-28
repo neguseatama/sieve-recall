@@ -52,6 +52,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -472,12 +473,23 @@ def _connect(db, root=None):
     except OSError as exc:
         raise RecallError("db_unusable") from exc
     try:
-        conn = sqlite3.connect(str(path))
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn = sqlite3.connect(str(path), timeout=30.0)
+        conn.execute("PRAGMA busy_timeout=30000")
+        for attempt in range(10):
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
         conn.execute("PRAGMA foreign_keys=ON")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as exc:
+        try:
+            conn.close()
+        except Exception:
+            pass
         raise RecallError("db_unusable") from exc
     if version > USER_VERSION:
         conn.close()
