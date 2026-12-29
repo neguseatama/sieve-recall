@@ -32,6 +32,10 @@ def run(args, env_extra=None):
     env = dict(os.environ)
     env.pop("PYTHONHASHSEED", None)
     env["PYTHONUTF8"] = "1"
+    # the auto language reads LC_ALL and LANG, so pin it: the English
+    # expectations below answer the same bytes on every machine, while
+    # the tests that pass --lang or their own environment keep theirs
+    env["LC_ALL"] = "C"
     if env_extra:
         env.update(env_extra)
     return subprocess.run(CLI + [str(a) for a in args], capture_output=True,

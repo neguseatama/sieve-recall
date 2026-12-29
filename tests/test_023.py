@@ -39,7 +39,12 @@ from sieve_recall import (  # noqa: E402
     stats,
 )
 
-CLI = [sys.executable, "-m", "sieve_recall"]
+_SCRIPT = REPO / "sieve_recall.py"
+# the repo's own file rides when the tests run inside the checkout,
+# the installed wheel rides when the file was copied out for a
+# wheel check and the checkout is not there
+CLI = ([sys.executable, str(_SCRIPT)] if _SCRIPT.exists()
+       else [sys.executable, "-m", "sieve_recall"])
 
 FIXED_NOW = lambda: "2026-01-02T03:04:05Z"  # noqa: E731
 
