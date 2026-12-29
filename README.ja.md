@@ -1,4 +1,4 @@
-# Sieve Recall v0.2.0
+# Sieve Recall v0.3.0
 
 [English](https://github.com/neguseatama/sieve-recall/blob/main/README.md) | 日本語
 
@@ -10,7 +10,10 @@ AI の仕事の設計判断・前提・到達点を、ローカルの 1 つの S
 ものは人が確認でき、ノートが変わればドリフトの語で分かります。
 `resume --format md` は resume の答えを、次のセッションの冒頭にそのまま
 貼れる Markdown に整え、`export` は記録を Markdown のファイル群として
-書き出すので、ノートアプリ（Obsidian など）で読めます。
+書き出すので、ノートアプリ（Obsidian など）で読めます。`list` と
+`show` は全エンティティの記憶を見渡し、`audit` はデータベースのすべての
+ノートのリンクを 1 回で点検し、`backup` はデータベースの写しを新しい
+ファイルに取ります。
 
 1. **判断** — `remember` が設計判断を 1 件記録します。区分（`goal`・`context`・`implementation`・`caveat`・`learning`）と短い要約と理由を持ち、1 つの判断は古い判断 1 つを上書きでき、`recall` は後継のない新しい判断から順に返します。
 2. **人の確認** — AI クライアントが書いた判断は、人が確認するまで `proposed` のままです。`confirm`・`forget` とチェックポイントの状態の変更は、人だけの操作です。
@@ -19,6 +22,7 @@ AI の仕事の設計判断・前提・到達点を、ローカルの 1 つの S
 5. **書き込み前の処理** — まず隠し文字を取り除き、次に秘密の形（秘密鍵のブロック、トークン、JWT、長い 16 進の連続）と個人情報（メールアドレス、日本の電話番号、カード番号、マイナンバー、郵便番号、法人番号）をマスクします。データベースはそれらを決して持ちません。マスクの件数は書き込みの結果に付きます。
 6. **決定論的な答え** — 閉じた語彙・終了コード（0 = 正常、1 = 通知、2 = 誤り）・バイト単位で同じ `--json` 出力が安定し、オフラインで動きます。
 7. **引き継ぎテキストと書き出し** — `resume --format md` が resume の答えを次のセッションがそこから始められる Markdown に整え、`export` が記録を新しい空のフォルダへ Markdown のファイル群（索引・エンティティごとのファイル・チェックポイント）として書き出します。
+8. **見渡しと点検** — `list` が確認の状態・区分・本文の絞り込みで全エンティティの判断を返し、`show` が 1 件の判断やチェックポイントを置き換えの連なりごと詳しく返し、`audit` が全記録の変更検知を 1 回で数え、`stats` が件数を数え、`backup` と `check` がデータベースの写しを取って確かめます。
 
 ## 使い方
 
@@ -60,6 +64,22 @@ $ sieve-recall export --db ./memory.db --out ./handoff --lang ja
 index.md
 decisions/proj-1.md
 checkpoints.md
+
+$ sieve-recall list --db ./memory.db --review confirmed --lang ja
+判断 1 件
+#1 [proj-1/goal/confirmed] drift:unlinked Keep the parser single-pass
+
+$ sieve-recall audit --db ./memory.db --lang ja
+記録 2 件
+fresh 0、modified 0、missing 0、unlinked 2、unverified 0
+
+$ sieve-recall backup --db ./memory.db --out ./backup/memory.db --lang ja
+判断 1 件、チェックポイント 1 件のバックアップを書き出し
+integrity ok
+
+$ sieve-recall check --db ./memory.db --lang ja
+integrity ok
+user_version 1、判断 1 件、チェックポイント 1 件
 ```
 
 `resume` は開いているチェックポイントのうち id が一番大きいものと、

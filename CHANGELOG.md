@@ -1,3 +1,16 @@
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- `list` shows the decisions across the entities with the filters for entity, review state, category and text, and `show` answers one decision or checkpoint in full with its replacement line and its checkpoints.
+- `audit` counts every record by its drift word in one run, so a changed or missing note answers without walking the records one by one.
+- `backup` writes one copy of the database into a new file through the SQLite online backup and checks the integrity of the copy; `check` reports the integrity, the schema version and the record counts.
+- `stats` counts the decisions by review state and category, the checkpoints by status and the entities; `confirm --all-proposed` and `confirm` with several ids confirm the proposed records in one step.
+
+### Changed
+
+- `export` answers the number of the decisions it actually lists: the `index.md` counts and the `--json` `decisions` answer the lines of the written files, with `--include-proposed` adding the proposed ones.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

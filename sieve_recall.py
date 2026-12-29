@@ -65,7 +65,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -76,6 +76,7 @@ DRIFT_STATES = ("fresh", "modified", "missing", "unlinked", "unverified")
 ACTORS = ("ai", "human")
 ERROR_WORDS = (
     "invalid_category",
+    "invalid_review",
     "invalid_status",
     "invalid_entity",
     "invalid_actor",
@@ -98,6 +99,9 @@ MAX_TEXT_CHARS = 400
 MAX_QUERY_CHARS = 100
 MAX_LABEL_CHARS = 100
 MAX_RECALL_ITEMS = 100
+
+# The item order of `list`: every listing rides the descending id.
+LIST_ORDER = "id_desc"
 
 USER_VERSION = 1
 
@@ -725,6 +729,289 @@ def recall_decisions(
     return {"total": total, "items": items}
 
 
+def list_decisions(
+    db,
+    *,
+    entity=None,
+    review=None,
+    category=None,
+    query=None,
+    include_superseded=False,
+    limit=50,
+    offset=0,
+    root=None,
+):
+    """List the decisions across the entities; newest id first.
+
+    The filters narrow the answer: one entity, one review state, one
+    category, one substring query over summary and reason. `total`
+    counts every match; `limit` and `offset` cut the items only. The
+    order rides `LIST_ORDER` (the descending id) and never changes.
+    """
+    if entity is not None:
+        _check_entity(entity)
+    if review is not None and review not in REVIEW_STATES:
+        raise RecallError("invalid_review")
+    if category is not None and category not in DECISION_CATEGORIES:
+        raise RecallError("invalid_category")
+    query_text = ""
+    if query:
+        if not isinstance(query, str):
+            raise TypeError("query must be a string")
+        if len(query) > MAX_QUERY_CHARS:
+            raise RecallError("too_long")
+        query_text = query
+    limit = min(int(limit), MAX_RECALL_ITEMS)
+    if limit < 0:
+        limit = 0
+    offset = int(offset)
+    if offset < 0:
+        offset = 0
+    where = []
+    params = []
+    if entity is not None:
+        where.append("entity = ?")
+        params.append(entity)
+    if review is not None:
+        where.append("review = ?")
+        params.append(review)
+    if category is not None:
+        where.append("category = ?")
+        params.append(category)
+    if query_text:
+        escaped = (
+            query_text.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        where.append("(summary LIKE ? ESCAPE '\\' OR reason LIKE ? ESCAPE '\\')")
+        params.extend([f"%{escaped}%", f"%{escaped}%"])
+    if not include_superseded:
+        where.append(
+            "id NOT IN (SELECT supersedes_id FROM decisions"
+            " WHERE supersedes_id IS NOT NULL)"
+        )
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    conn = _connect(db, root)
+    try:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM decisions{clause}", params
+        ).fetchone()[0]
+        rows = conn.execute(
+            "SELECT id, category, summary, reason, review, note_rel_path,"
+            " root_id, note_sha256, receipt_digest, supersedes_id,"
+            " entity, source_client, created_at"
+            f" FROM decisions{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        ).fetchall()
+        superseded_by = {}
+        ids = [row[0] for row in rows]
+        if ids:
+            marks = ",".join("?" * len(ids))
+            for child_id, parent_id in conn.execute(
+                f"SELECT id, supersedes_id FROM decisions"
+                f" WHERE supersedes_id IN ({marks})",
+                ids,
+            ):
+                superseded_by[parent_id] = child_id
+        items = []
+        for row in rows:
+            (
+                item_id,
+                item_category,
+                summary_text,
+                reason_text,
+                item_review,
+                rel_path,
+                root_id,
+                note_sha,
+                digest,
+                supersedes_id,
+                item_entity,
+                source_client,
+                created_at,
+            ) = row
+            items.append(
+                {
+                    "id": item_id,
+                    "category": item_category,
+                    "summary": summary_text,
+                    "reason": reason_text,
+                    "review": item_review,
+                    "note_rel_path": rel_path,
+                    "drift_status": _drift_status(root, root_id, rel_path, note_sha),
+                    "receipt_digest": digest,
+                    "supersedes_id": supersedes_id,
+                    "superseded_by": superseded_by.get(item_id),
+                    "entity": item_entity,
+                    "source_client": source_client,
+                    "created_at": created_at,
+                }
+            )
+    finally:
+        conn.close()
+    return {"total": total, "items": items}
+
+
+def _decision_item(conn, decision_id, root):
+    """One decision as a list item, or None when the id is free."""
+    row = conn.execute(
+        "SELECT id, category, summary, reason, review, note_rel_path,"
+        " root_id, note_sha256, receipt_digest, supersedes_id,"
+        " entity, source_client, created_at"
+        " FROM decisions WHERE id = ?",
+        (decision_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    (
+        item_id,
+        item_category,
+        summary_text,
+        reason_text,
+        review,
+        rel_path,
+        root_id,
+        note_sha,
+        digest,
+        supersedes_id,
+        entity,
+        source_client,
+        created_at,
+    ) = row
+    successor = conn.execute(
+        "SELECT id FROM decisions WHERE supersedes_id = ?",
+        (decision_id,),
+    ).fetchone()
+    return {
+        "id": item_id,
+        "category": item_category,
+        "summary": summary_text,
+        "reason": reason_text,
+        "review": review,
+        "note_rel_path": rel_path,
+        "drift_status": _drift_status(root, root_id, rel_path, note_sha),
+        "receipt_digest": digest,
+        "supersedes_id": supersedes_id,
+        "superseded_by": successor[0] if successor else None,
+        "entity": entity,
+        "source_client": source_client,
+        "created_at": created_at,
+    }
+
+
+def _decision_chain(conn, decision_id):
+    """The replacement line of one decision, oldest id first.
+
+    The line holds the decision itself and every ancestor through
+    `supersedes_id` and every successor that points at it.
+    """
+    chain = [decision_id]
+    current = decision_id
+    while True:
+        row = conn.execute(
+            "SELECT supersedes_id FROM decisions WHERE id = ?", (current,)
+        ).fetchone()
+        if row is None or row[0] is None:
+            break
+        chain.append(row[0])
+        current = row[0]
+    chain.reverse()
+    current = decision_id
+    while True:
+        row = conn.execute(
+            "SELECT id FROM decisions WHERE supersedes_id = ?", (current,)
+        ).fetchone()
+        if row is None:
+            break
+        chain.append(row[0])
+        current = row[0]
+    return chain
+
+
+def get_decision(db, decision_id, *, root=None):
+    """One decision with its replacement line and its checkpoints."""
+    conn = _connect(db, root)
+    try:
+        item = _decision_item(conn, decision_id, root)
+        if item is None:
+            raise RecallError("not_found")
+        item["chain"] = _decision_chain(conn, decision_id)
+        item["checkpoints"] = [
+            row[0]
+            for row in conn.execute(
+                "SELECT checkpoint_id FROM checkpoint_decisions"
+                " WHERE decision_id = ? ORDER BY checkpoint_id",
+                (decision_id,),
+            )
+        ]
+    finally:
+        conn.close()
+    return item
+
+
+def get_checkpoint(db, checkpoint_id, *, root=None):
+    """One checkpoint with its decision ids and its prompt-note drift."""
+    conn = _connect(db, root)
+    try:
+        row = conn.execute(
+            "SELECT id, entity, session_label, status, review, current_state,"
+            " next_action, root_id, prompt_note_path, prompt_note_sha256,"
+            " pack_template_name, receipt_run_id, receipt_digest,"
+            " source_client, created_at"
+            " FROM checkpoints WHERE id = ?",
+            (checkpoint_id,),
+        ).fetchone()
+        if row is None:
+            raise RecallError("not_found")
+        (
+            item_id,
+            entity,
+            label,
+            status,
+            review,
+            state,
+            action,
+            root_id,
+            prompt_rel,
+            prompt_sha,
+            template,
+            run_id,
+            digest,
+            source_client,
+            created_at,
+        ) = row
+        decision_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT decision_id FROM checkpoint_decisions"
+                " WHERE checkpoint_id = ? ORDER BY decision_id",
+                (checkpoint_id,),
+            )
+        ]
+        return {
+            "id": item_id,
+            "entity": entity,
+            "session_label": label,
+            "status": status,
+            "review": review,
+            "current_state": state,
+            "next_action": action,
+            "prompt_note_path": prompt_rel,
+            "prompt_drift_status": _drift_status(
+                root, root_id, prompt_rel, prompt_sha
+            ),
+            "pack_template_name": template,
+            "receipt_run_id": run_id,
+            "receipt_digest": digest,
+            "source_client": source_client,
+            "created_at": created_at,
+            "decision_ids": decision_ids,
+        }
+    finally:
+        conn.close()
+
+
 def save_checkpoint(
     db,
     entity,
@@ -1054,6 +1341,97 @@ def confirm_checkpoint(db, checkpoint_id, *, actor="ai"):
     }
 
 
+def confirm_all_proposed(db, *, entity=None, actor="ai"):
+    """Human-only: confirm every proposed decision and checkpoint.
+
+    The optional entity narrows the answer to one subject. Only the
+    records that are `proposed` right now change; the answer carries
+    their count and their ids, the decisions and the checkpoints apart.
+    """
+    _require_human(actor)
+    if entity is not None:
+        _check_entity(entity)
+    conn = _connect(db)
+    try:
+        decision_clause = " WHERE review = 'proposed'"
+        checkpoint_clause = " WHERE review = 'proposed'"
+        params = []
+        if entity is not None:
+            decision_clause += " AND entity = ?"
+            checkpoint_clause += " AND entity = ?"
+            params = [entity]
+        decision_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM decisions" + decision_clause
+                + " ORDER BY id",
+                params,
+            )
+        ]
+        checkpoint_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM checkpoints" + checkpoint_clause
+                + " ORDER BY id",
+                params,
+            )
+        ]
+        conn.execute(
+            "UPDATE decisions SET review = 'confirmed'" + decision_clause,
+            params,
+        )
+        conn.execute(
+            "UPDATE checkpoints SET review = 'confirmed'" + checkpoint_clause,
+            params,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "confirmed": len(decision_ids) + len(checkpoint_ids),
+        "ids": {"decisions": decision_ids, "checkpoints": checkpoint_ids},
+    }
+
+
+def _confirm_ids(db, ids, *, actor="ai"):
+    """Human-only: confirm several records, all of them or none.
+
+    Every id must name a decision or a checkpoint before anything is
+    written; one unknown id answers `target_not_found` and the database
+    stays as it was.
+    """
+    _require_human(actor)
+    conn = _connect(db)
+    try:
+        resolved = []
+        for record_id in ids:
+            if conn.execute(
+                "SELECT 1 FROM decisions WHERE id = ?", (record_id,)
+            ).fetchone() is not None:
+                resolved.append(("decisions", record_id))
+                continue
+            if conn.execute(
+                "SELECT 1 FROM checkpoints WHERE id = ?", (record_id,)
+            ).fetchone() is None:
+                raise RecallError("target_not_found")
+            resolved.append(("checkpoints", record_id))
+        for table, record_id in resolved:
+            conn.execute(
+                f"UPDATE {table} SET review = 'confirmed' WHERE id = ?",
+                (record_id,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    answer = {
+        "status": "confirmed",
+        "ids": {"decisions": [], "checkpoints": []},
+    }
+    for table, record_id in resolved:
+        answer["ids"][table].append(record_id)
+    return answer
+
+
 def forget_decision(db, decision_id, *, actor="ai"):
     """Human-only: delete one decision, its links and its successor pointer."""
     _require_human(actor)
@@ -1122,12 +1500,15 @@ def set_checkpoint_status(db, checkpoint_id, status, *, actor="ai"):
     return {"status": status, "checkpoint_id": checkpoint_id}
 
 
-def list_checkpoints(db, entity=None, status=None):
-    """List the checkpoints, newest id first."""
+def list_checkpoints(db, entity=None, status=None, *, offset=0):
+    """List the checkpoints, newest id first, with an optional offset."""
     if entity is not None:
         _check_entity(entity)
     if status is not None and status not in CHECKPOINT_STATUSES:
         raise RecallError("invalid_status")
+    offset = int(offset)
+    if offset < 0:
+        offset = 0
     where = []
     params = []
     if entity is not None:
@@ -1141,8 +1522,9 @@ def list_checkpoints(db, entity=None, status=None):
     try:
         rows = conn.execute(
             "SELECT id, entity, session_label, status, review, current_state,"
-            f" next_action FROM checkpoints{clause} ORDER BY id DESC",
-            params,
+            f" next_action FROM checkpoints{clause} ORDER BY id DESC"
+            " LIMIT -1 OFFSET ?",
+            params + [offset],
         ).fetchall()
     finally:
         conn.close()
@@ -1184,6 +1566,101 @@ def list_entities(db):
             }
             for entity in entities
         ]
+    }
+
+
+def audit_drift(db, *, root=None):
+    """Count every record by its drift word, across both tables.
+
+    `counts` carries all five drift states, `records` the number of the
+    records (decisions and checkpoints together) and `items` the
+    records that carry a note link, ascending by id. Without a root, or
+    with a root other than the recorded one, a linked record answers
+    `unverified`.
+    """
+    conn = _connect(db, root)
+    try:
+        rows = []
+        for kind, table, path_column, sha_column in (
+            ("decision", "decisions", "note_rel_path", "note_sha256"),
+            ("checkpoint", "checkpoints", "prompt_note_path",
+             "prompt_note_sha256"),
+        ):
+            for row in conn.execute(
+                f"SELECT id, entity, root_id, {path_column}, {sha_column}"
+                f" FROM {table}"
+            ):
+                record_id, entity, root_id, rel_path, sha = row
+                rows.append(
+                    (
+                        record_id,
+                        kind,
+                        entity,
+                        _drift_status(root, root_id, rel_path, sha),
+                    )
+                )
+    finally:
+        conn.close()
+    counts = {state: 0 for state in DRIFT_STATES}
+    for _, _, _, state in rows:
+        counts[state] += 1
+    kind_rank = {"decision": 0, "checkpoint": 1}
+    items = [
+        {
+            "kind": kind,
+            "id": record_id,
+            "entity": entity,
+            "drift_status": state,
+        }
+        for record_id, kind, entity, state in sorted(
+            rows, key=lambda row: (row[0], kind_rank[row[1]])
+        )
+        if state != "unlinked"
+    ]
+    return {"counts": counts, "records": len(rows), "items": items}
+
+
+def stats(db):
+    """Count the records: decisions by review and category, checkpoints
+    by status, and the number of the entities."""
+    conn = _connect(db)
+    try:
+        decision_total = conn.execute(
+            "SELECT COUNT(*) FROM decisions"
+        ).fetchone()[0]
+        review = {
+            state: conn.execute(
+                "SELECT COUNT(*) FROM decisions WHERE review = ?", (state,)
+            ).fetchone()[0]
+            for state in REVIEW_STATES
+        }
+        category = {
+            name: conn.execute(
+                "SELECT COUNT(*) FROM decisions WHERE category = ?", (name,)
+            ).fetchone()[0]
+            for name in DECISION_CATEGORIES
+        }
+        checkpoint_total = conn.execute(
+            "SELECT COUNT(*) FROM checkpoints"
+        ).fetchone()[0]
+        status = {
+            name: conn.execute(
+                "SELECT COUNT(*) FROM checkpoints WHERE status = ?", (name,)
+            ).fetchone()[0]
+            for name in CHECKPOINT_STATUSES
+        }
+        entities = conn.execute(
+            "SELECT COUNT(*) FROM ("
+            "SELECT entity FROM decisions"
+            " UNION SELECT entity FROM checkpoints)"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    return {
+        "decisions": {"total": decision_total, "review": review,
+                      "category": category},
+        "checkpoints": {"total": checkpoint_total, "status": status},
+        "entities": entities,
     }
 
 
@@ -1260,8 +1737,6 @@ def _export_texts(conn, lang, include_proposed):
             "SELECT id, entity, session_label, status, review,"
             " current_state, next_action FROM checkpoints ORDER BY id DESC"
         ).fetchall()
-        decision_counts = dict(conn.execute(
-            "SELECT entity, COUNT(*) FROM decisions GROUP BY entity"))
         checkpoint_counts = dict(conn.execute(
             "SELECT entity, COUNT(*) FROM checkpoints GROUP BY entity"))
     except sqlite3.Error as exc:
@@ -1284,9 +1759,21 @@ def _export_texts(conn, lang, include_proposed):
 
     texts = {}
     index_lines = []
+    # The counts answer what the export lists: the confirmed decisions
+    # and the replaced ones, with `include_proposed` the proposed ones
+    # too. The checkpoints ride their own file unchanged.
+    listed_counts = {}
+    for entity, rows in decisions.items():
+        if include_proposed:
+            listed_counts[entity] = len(rows)
+        else:
+            listed_counts[entity] = len(rows) - sum(
+                1 for row in rows
+                if row[0] not in superseded_ids and row[4] == "proposed"
+            )
     entities = sorted(set(decisions) | {row[1] for row in checkpoint_rows})
     for entity in entities:
-        total_decisions = decision_counts.get(entity, 0)
+        total_decisions = listed_counts.get(entity, 0)
         total_checkpoints = checkpoint_counts.get(entity, 0)
         if entity in decisions:
             target = f"[{entity}](decisions/{entity}.md)"
@@ -1343,7 +1830,7 @@ def _export_texts(conn, lang, include_proposed):
         + [f"decisions/{entity}.md" for entity in sorted(decisions)]
         + ["checkpoints.md"]
     )
-    counts = (sum(decision_counts.values()), sum(checkpoint_counts.values()))
+    counts = (sum(listed_counts.values()), sum(checkpoint_counts.values()))
     return texts, files, counts
 
 
@@ -1393,6 +1880,110 @@ def export_markdown(db, out, *, root=None, include_proposed=False, lang=None):
         "files": files,
         "decisions": counts[0],
         "checkpoints": counts[1],
+    }
+
+
+# ---------------------------------------------------------------------------
+# backup and check
+
+
+def _integrity_word(conn):
+    """One integrity check as the closed word: ok or failed."""
+    message = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    return "ok" if message == "ok" else "failed"
+
+
+def _record_counts(conn):
+    """The decision and checkpoint counts of one database."""
+    decisions = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+    checkpoints = conn.execute(
+        "SELECT COUNT(*) FROM checkpoints"
+    ).fetchone()[0]
+    return decisions, checkpoints
+
+
+def backup_db(db, out_file):
+    """Copy one database into a new file through the SQLite online backup.
+
+    The copy is one new file (mode 0600 on POSIX, the missing parent
+    folders are created, mode 0700 on POSIX) and the source is only
+    read. A file at the target answers `out_exists` and nothing is
+    written; the database itself and the folder the database sits in
+    answer `path_not_allowed`. The copy passes `PRAGMA
+    integrity_check` before it is renamed into place, so a failure
+    leaves no file behind.
+    """
+    out_path = Path(out_file).expanduser()
+    db_path = Path(db).expanduser()
+    out_real = os.path.realpath(out_path)
+    db_real = os.path.realpath(db_path)
+    if out_real == db_real or (
+        os.path.dirname(out_real) == os.path.dirname(db_real)
+    ):
+        raise RecallError("path_not_allowed")
+    if os.path.lexists(out_path):
+        raise RecallError("out_exists")
+    source = _connect_readonly(db)
+    tmp_name = None
+    try:
+        parent = os.path.dirname(out_real) or "."
+        try:
+            if not os.path.isdir(parent):
+                os.makedirs(parent)
+                if os.name == "posix":
+                    os.chmod(parent, 0o700)
+            handle, tmp_name = tempfile.mkstemp(
+                prefix=".sieve-recall-backup-", dir=parent
+            )
+            os.close(handle)
+            target = sqlite3.connect(tmp_name)
+            try:
+                source.backup(target)
+                integrity = _integrity_word(target)
+                decisions, checkpoints = _record_counts(target)
+            finally:
+                target.close()
+            os.replace(tmp_name, out_real)
+            tmp_name = None
+        except OSError as exc:
+            raise RecallError("path_not_allowed") from exc
+        except sqlite3.Error as exc:
+            raise RecallError("db_unusable") from exc
+    finally:
+        source.close()
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    return {
+        "status": "backed_up",
+        "integrity": integrity,
+        "decisions": decisions,
+        "checkpoints": checkpoints,
+    }
+
+
+def check_db(db):
+    """Report the integrity, the schema version and the record counts.
+
+    The database is only read, never written.
+    """
+    conn = _connect_readonly(db)
+    try:
+        try:
+            integrity = _integrity_word(conn)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            decisions, checkpoints = _record_counts(conn)
+        except sqlite3.Error as exc:
+            raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+    return {
+        "integrity": integrity,
+        "user_version": version,
+        "decisions": decisions,
+        "checkpoints": checkpoints,
     }
 
 
@@ -1453,6 +2044,21 @@ def build_argparser():
     sub.add_argument("--include-superseded", action="store_true")
     sub.add_argument("--limit", type=int, default=50)
 
+    sub = subs.add_parser("list", parents=[common],
+                          help="list the decisions across the entities")
+    sub.add_argument("--entity", default=None, metavar="ENTITY")
+    sub.add_argument("--review", default=None, metavar="proposed|confirmed")
+    sub.add_argument("--category", default=None)
+    sub.add_argument("--query", default=None)
+    sub.add_argument("--include-superseded", action="store_true")
+    sub.add_argument("--limit", type=int, default=50)
+    sub.add_argument("--offset", type=int, default=0)
+
+    sub = subs.add_parser("show", parents=[common],
+                          help="show one decision or checkpoint in full")
+    sub.add_argument("kind", choices=("decision", "checkpoint"))
+    sub.add_argument("id", type=int, metavar="ID")
+
     sub = subs.add_parser("checkpoint", parents=[common],
                           help="record one session checkpoint")
     sub.add_argument("entity")
@@ -1475,8 +2081,10 @@ def build_argparser():
                           " (default), md writes the paste-ready markdown")
 
     sub = subs.add_parser("confirm", parents=[common],
-                          help="confirm one decision or checkpoint (human)")
-    sub.add_argument("id", type=int)
+                          help="confirm decisions and checkpoints (human)")
+    sub.add_argument("id", type=int, nargs="*", metavar="ID")
+    sub.add_argument("--all-proposed", action="store_true")
+    sub.add_argument("--entity", default=None, metavar="ENTITY")
 
     sub = subs.add_parser("forget", parents=[common],
                           help="delete one decision or checkpoint (human)")
@@ -1495,6 +2103,11 @@ def build_argparser():
     sub.add_argument("entity", nargs="?", default=None)
     sub.add_argument("--status", default=None)
 
+    sub = subs.add_parser("audit", parents=[common],
+                          help="count every record by its drift word")
+    sub = subs.add_parser("stats", parents=[common],
+                          help="count the decisions, the checkpoints and the entities")
+
     sub = subs.add_parser("entities", parents=[common],
                           help="list the entities with their counts")
 
@@ -1508,6 +2121,26 @@ def build_argparser():
                      help="missing or empty folder that receives the files")
     sub.add_argument("--include-proposed", action="store_true",
                      help="add a proposed section to the per-entity files")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
+    sub = subs.add_parser("backup",
+                          help="copy the database into a new backup file")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("--out", required=True, metavar="FILE",
+                     help="new file that receives the backup copy")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
+    sub = subs.add_parser("check",
+                          help="check the database integrity and the counts")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
     sub.add_argument("--json", action="store_true",
                      help="print the result as JSON")
     sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
@@ -1577,6 +2210,28 @@ def _run_command(args):
         notice = any(
             item["drift_status"] in _NOTICE_DRIFT for item in result["items"]
         )
+    elif args.command == "list":
+        result = list_decisions(
+            db,
+            entity=args.entity,
+            review=args.review,
+            category=args.category,
+            query=args.query,
+            include_superseded=args.include_superseded,
+            limit=args.limit,
+            offset=args.offset,
+            root=args.root,
+        )
+        notice = any(
+            item["drift_status"] in _NOTICE_DRIFT for item in result["items"]
+        )
+    elif args.command == "show":
+        if args.kind == "decision":
+            result = get_decision(db, args.id, root=args.root)
+            notice = result["drift_status"] in _NOTICE_DRIFT
+        else:
+            result = get_checkpoint(db, args.id, root=args.root)
+            notice = result["prompt_drift_status"] in _NOTICE_DRIFT
     elif args.command == "checkpoint":
         result = save_checkpoint(
             db,
@@ -1607,12 +2262,25 @@ def _run_command(args):
             for item in result["active_decisions"]
         )
     elif args.command == "confirm":
-        try:
-            result = confirm_decision(db, args.id, actor=args.actor)
-        except RecallError as exc:
-            if exc.word != "not_found":
-                raise
-            result = confirm_checkpoint(db, args.id, actor=args.actor)
+        if args.all_proposed:
+            if args.id:
+                raise _OptionError("invalid_option")
+            result = confirm_all_proposed(
+                db, entity=args.entity, actor=args.actor
+            )
+        elif not args.id:
+            raise _OptionError("invalid_option")
+        elif len(args.id) == 1:
+            try:
+                result = confirm_decision(db, args.id[0], actor=args.actor)
+            except RecallError as exc:
+                if exc.word != "not_found":
+                    raise
+                result = confirm_checkpoint(db, args.id[0], actor=args.actor)
+        else:
+            if args.entity is not None:
+                raise _OptionError("invalid_option")
+            result = _confirm_ids(db, args.id, actor=args.actor)
     elif args.command == "forget":
         try:
             result = forget_decision(db, args.id, actor=args.actor)
@@ -1626,6 +2294,13 @@ def _run_command(args):
         result = set_checkpoint_status(db, args.id, "open", actor=args.actor)
     elif args.command == "checkpoints":
         result = list_checkpoints(db, args.entity, args.status)
+    elif args.command == "audit":
+        result = audit_drift(db, root=args.root)
+        notice = any(
+            item["drift_status"] in _NOTICE_DRIFT for item in result["items"]
+        )
+    elif args.command == "stats":
+        result = stats(db)
     elif args.command == "entities":
         result = list_entities(db)
     elif args.command == "export":
@@ -1636,6 +2311,12 @@ def _run_command(args):
             include_proposed=args.include_proposed,
             lang=_resolve_lang(args.lang),
         )
+    elif args.command == "backup":
+        result = backup_db(db, args.out)
+        notice = result["integrity"] != "ok"
+    elif args.command == "check":
+        result = check_db(db)
+        notice = result["integrity"] != "ok"
     else:  # pragma: no cover - argparse already rejected other commands
         raise _OptionError("unknown command")
     return result, notice
@@ -1663,6 +2344,68 @@ def _human_text(command, result, lang):
                 f"#{item['id']} [{item['category']}/{item['review']}]"
                 f" drift:{item['drift_status']} {item['summary']}\n"
             )
+        return "".join(lines)
+    if command == "list":
+        header = (
+            f"判断 {result['total']} 件\n" if ja else f"decisions {result['total']}\n"
+        )
+        lines = [header]
+        for item in result["items"]:
+            lines.append(
+                f"#{item['id']} [{item['entity']}/{item['category']}/"
+                f"{item['review']}]"
+                f" drift:{item['drift_status']} {_md_one_line(item['summary'])}\n"
+            )
+        return "".join(lines)
+    if command == "show":
+        if "decision_ids" in result:
+            if ja:
+                lines = [
+                    f"チェックポイント {result['id']}"
+                    f" [{result['entity']}/{result['session_label']}]"
+                    f" {result['status']} {result['review']}\n",
+                    f"状態: {_md_one_line(result['current_state'])}\n",
+                    f"次: {_md_one_line(result['next_action'])}\n",
+                ]
+            else:
+                lines = [
+                    f"checkpoint {result['id']}"
+                    f" [{result['entity']}/{result['session_label']}]"
+                    f" {result['status']} {result['review']}\n",
+                    f"state: {_md_one_line(result['current_state'])}\n",
+                    f"next: {_md_one_line(result['next_action'])}\n",
+                ]
+            if result["prompt_note_path"]:
+                lines.append(
+                    f"prompt note {result['prompt_note_path']}"
+                    f" drift:{result['prompt_drift_status']}\n"
+                )
+            ids = [f"#{record_id}" for record_id in result["decision_ids"]]
+            body = " ".join(ids) if ids else ("なし" if ja else "none")
+            lines.append(f"判断: {body}\n" if ja else f"decisions: {body}\n")
+            return "".join(lines)
+        if ja:
+            lines = [
+                f"判断 {result['id']}"
+                f" [{result['entity']}/{result['category']}/{result['review']}]"
+                f" drift:{result['drift_status']}"
+                f" {_md_one_line(result['summary'])}\n",
+                f"理由: {_md_one_line(result['reason'])}\n",
+            ]
+            empty = "なし"
+        else:
+            lines = [
+                f"decision {result['id']}"
+                f" [{result['entity']}/{result['category']}/{result['review']}]"
+                f" drift:{result['drift_status']}"
+                f" {_md_one_line(result['summary'])}\n",
+                f"reason: {_md_one_line(result['reason'])}\n",
+            ]
+            empty = "none"
+        chain = " ".join(f"#{record_id}" for record_id in result["chain"])
+        points = " ".join(f"#{record_id}" for record_id in result["checkpoints"])
+        lines.append(f"chain: {chain}\n")
+        lines.append(f"checkpoints: {points or empty}\n")
         return "".join(lines)
     if command == "checkpoint":
         if ja:
@@ -1711,6 +2454,37 @@ def _human_text(command, result, lang):
         lines.append(f"注意: {RESUME_NOTICE}\n" if ja else f"notice: {RESUME_NOTICE}\n")
         return "".join(lines)
     if command == "confirm":
+        if "ids" in result:
+            lines = []
+            decisions = result["ids"]["decisions"]
+            checkpoints = result["ids"]["checkpoints"]
+            if "confirmed" in result and not decisions and not checkpoints:
+                return "proposed の記録はありません\n" if ja else "no proposed records\n"
+            if "confirmed" in result:
+                if ja:
+                    lines.append(
+                        f"判断 {len(decisions)} 件、"
+                        f"チェックポイント {len(checkpoints)} 件を"
+                        f" confirmed に設定\n"
+                    )
+                else:
+                    lines.append(
+                        f"confirmed {len(decisions)} decisions and"
+                        f" {len(checkpoints)} checkpoints\n"
+                    )
+            word = "判断" if ja else "decision"
+            for record_id in decisions:
+                if ja:
+                    lines.append(f"{word} {record_id} を confirmed に設定\n")
+                else:
+                    lines.append(f"{word} {record_id} confirmed\n")
+            word = "チェックポイント" if ja else "checkpoint"
+            for record_id in checkpoints:
+                if ja:
+                    lines.append(f"{word} {record_id} を confirmed に設定\n")
+                else:
+                    lines.append(f"{word} {record_id} confirmed\n")
+            return "".join(lines)
         target = "decision_id" if "decision_id" in result else "checkpoint_id"
         word = "判断" if target == "decision_id" else "チェックポイント"
         if ja:
@@ -1755,6 +2529,88 @@ def _human_text(command, result, lang):
             ]
         lines.extend(f"{name}\n" for name in files)
         return "".join(lines)
+    if command == "audit":
+        counts = result["counts"]
+        if ja:
+            lines = [
+                f"記録 {result['records']} 件\n",
+                f"fresh {counts['fresh']}、modified {counts['modified']}、"
+                f"missing {counts['missing']}、unlinked {counts['unlinked']}、"
+                f"unverified {counts['unverified']}\n",
+            ]
+        else:
+            lines = [
+                f"records {result['records']}\n",
+                f"fresh {counts['fresh']}, modified {counts['modified']},"
+                f" missing {counts['missing']}, unlinked {counts['unlinked']},"
+                f" unverified {counts['unverified']}\n",
+            ]
+        for item in result["items"]:
+            lines.append(
+                f"#{item['id']} {item['kind']} {item['entity']}"
+                f" {item['drift_status']}\n"
+            )
+        return "".join(lines)
+    if command == "stats":
+        decisions = result["decisions"]
+        checkpoints = result["checkpoints"]
+        review = decisions["review"]
+        category = decisions["category"]
+        status = checkpoints["status"]
+        if ja:
+            lines = [
+                f"判断 {decisions['total']} 件"
+                f"（proposed {review['proposed']}、"
+                f"confirmed {review['confirmed']}）\n",
+                f"区分: goal {category['goal']}、context {category['context']}、"
+                f"implementation {category['implementation']}、"
+                f"caveat {category['caveat']}、learning {category['learning']}\n",
+                f"チェックポイント {checkpoints['total']} 件"
+                f"（open {status['open']}、closed {status['closed']}）\n",
+                f"エンティティ {result['entities']} 件\n",
+            ]
+        else:
+            lines = [
+                f"decisions {decisions['total']}"
+                f" (proposed {review['proposed']},"
+                f" confirmed {review['confirmed']})\n",
+                f"categories: goal {category['goal']},"
+                f" context {category['context']},"
+                f" implementation {category['implementation']},"
+                f" caveat {category['caveat']},"
+                f" learning {category['learning']}\n",
+                f"checkpoints {checkpoints['total']}"
+                f" (open {status['open']}, closed {status['closed']})\n",
+                f"entities {result['entities']}\n",
+            ]
+        return "".join(lines)
+    if command == "backup":
+        if ja:
+            return (
+                f"判断 {result['decisions']} 件、"
+                f"チェックポイント {result['checkpoints']} 件の"
+                f"バックアップを書き出し\n"
+                f"integrity {result['integrity']}\n"
+            )
+        return (
+            f"backup written with {result['decisions']} decisions and"
+            f" {result['checkpoints']} checkpoints\n"
+            f"integrity {result['integrity']}\n"
+        )
+    if command == "check":
+        if ja:
+            return (
+                f"integrity {result['integrity']}\n"
+                f"user_version {result['user_version']}、"
+                f"判断 {result['decisions']} 件、"
+                f"チェックポイント {result['checkpoints']} 件\n"
+            )
+        return (
+            f"integrity {result['integrity']}\n"
+            f"user_version {result['user_version']},"
+            f" decisions {result['decisions']},"
+            f" checkpoints {result['checkpoints']}\n"
+        )
     if command == "entities":
         lines = []
         for item in result["entities"]:

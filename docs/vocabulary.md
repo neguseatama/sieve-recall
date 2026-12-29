@@ -86,12 +86,13 @@ prints it as `error <word>` with exit code 2.
 | Word | Meaning |
 | --- | --- |
 | `invalid_category` | the category is not in the list above |
+| `invalid_review` | the review state is not `proposed` or `confirmed` |
 | `invalid_status` | the checkpoint status is not `open` or `closed` |
 | `invalid_entity` | the entity does not match the form above |
 | `invalid_actor` | the actor is not `ai` or `human` |
 | `empty_text` | a text field holds nothing after the write pipeline |
 | `too_long` | a text or label field passes its limit |
-| `path_not_allowed` | a note path is not a plain relative path inside the root (absolute form, `..`, empty element, backslash, NUL, a symbolic link element, or a missing root); or the export folder names the database file, the folder the database sits in, a file, or a symbolic link |
+| `path_not_allowed` | a note path is not a plain relative path inside the root (absolute form, `..`, empty element, backslash, NUL, a symbolic link element, or a missing root); or the export folder names the database file, the folder the database sits in, a file, or a symbolic link; or the backup target names the database file or a path in the folder the database sits in |
 | `target_not_found` | a named target does not exist (a note file, a supersede target, a linked decision) |
 | `receipt_not_found` | the receipt folder `out_dir/<run_id>` does not exist |
 | `invalid_digest` | a receipt digest is neither empty nor 64 hexadecimal digits |
@@ -101,7 +102,7 @@ prints it as `error <word>` with exit code 2.
 | `db_unusable` | the database path cannot be opened as a SQLite database |
 | `db_version_unsupported` | the database was written by a newer version |
 | `not_found` | a record id does not exist |
-| `out_exists` | the export folder already holds content |
+| `out_exists` | the export folder already holds content, or the backup target names an existing file or folder |
 
 ## Limits
 
@@ -110,7 +111,11 @@ prints it as `error <word>` with exit code 2.
 | `MAX_TEXT_CHARS` | 400 | the processed length of one text field (summary, reason, current state, next action) |
 | `MAX_QUERY_CHARS` | 100 | the length of one search query |
 | `MAX_LABEL_CHARS` | 100 | the length of one label field (source client, session label, pack template name); one line, no control characters |
-| `MAX_RECALL_ITEMS` | 100 | the largest answer size of one recall |
+| `MAX_RECALL_ITEMS` | 100 | the largest answer size of one recall and one list |
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `LIST_ORDER` | `id_desc` | the item order of `list` (the descending id); the order never changes |
 
 | Form | Meaning |
 | --- | --- |

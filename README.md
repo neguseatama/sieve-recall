@@ -1,4 +1,4 @@
-# Sieve Recall v0.2.0
+# Sieve Recall v0.3.0
 
 English | [日本語](https://github.com/neguseatama/sieve-recall/blob/main/README.ja.md)
 
@@ -12,7 +12,9 @@ A person reviews what the AI clients wrote, and a changed note answers
 with a drift word. `resume --format md` turns the resume answer into
 paste-ready Markdown for the top of the next session, and `export`
 writes the records out as Markdown files to read in a note app such as
-Obsidian.
+Obsidian. `list` and `show` walk the whole memory across the entities,
+`audit` checks every note link of the database in one run, and
+`backup` keeps one copy of the database in a new file.
 
 1. **Decisions** — `remember` records one design decision with a category
    (`goal`, `context`, `implementation`, `caveat`, `learning`), a short
@@ -44,6 +46,12 @@ Obsidian.
    answer into Markdown that the next session starts from, and
    `export` writes the records out as Markdown files (an index, one
    file per entity, the checkpoints) into a new empty folder.
+8. **The review views** — `list` walks the decisions of every entity
+   with the filters for review state, category and text, `show`
+   answers one decision or checkpoint in full with its replacement
+   line, `audit` counts every record by its drift word in one run,
+   `stats` counts the records, and `backup`/`check` take and verify
+   one copy of the database.
 
 ## What it does
 
@@ -85,6 +93,22 @@ exported 1 decisions and 1 checkpoints into 3 files
 index.md
 decisions/proj-1.md
 checkpoints.md
+
+$ sieve-recall list --db ./memory.db --review confirmed
+decisions 1
+#1 [proj-1/goal/confirmed] drift:unlinked Keep the parser single-pass
+
+$ sieve-recall audit --db ./memory.db
+records 2
+fresh 0, modified 0, missing 0, unlinked 2, unverified 0
+
+$ sieve-recall backup --db ./memory.db --out ./backup/memory.db
+backup written with 1 decisions and 1 checkpoints
+integrity ok
+
+$ sieve-recall check --db ./memory.db
+integrity ok
+user_version 1, decisions 1, checkpoints 1
 ```
 
 `resume` answers the open checkpoint with the highest id, the decisions

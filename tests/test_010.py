@@ -86,6 +86,7 @@ class T01_VocabularyConstants(unittest.TestCase):
             ERROR_WORDS,
             (
                 "invalid_category",
+                "invalid_review",
                 "invalid_status",
                 "invalid_entity",
                 "invalid_actor",
@@ -120,7 +121,7 @@ class T01_VocabularyConstants(unittest.TestCase):
         )
 
     def test_module_version(self):
-        self.assertEqual(sieve_recall.__version__, "0.2.0")
+        self.assertEqual(sieve_recall.__version__, "0.3.0")
 
 
 class T02_NewDatabase(unittest.TestCase):

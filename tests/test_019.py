@@ -38,6 +38,7 @@ from sieve_recall import (  # noqa: E402
     RecallError,
     confirm_decision,
     export_markdown,
+    list_decisions,
     recall_decisions,
     remember_decision,
     save_checkpoint,
@@ -49,7 +50,7 @@ CLI = [sys.executable, "-m", "sieve_recall"]
 FIXED_NOW = lambda: "2026-01-02T03:04:05Z"  # noqa: E731
 
 GOLDEN_INDEX_JA = (
-    "- [app](decisions/app.md) 判断 4 件、チェックポイント 1 件\n"
+    "- [app](decisions/app.md) 判断 3 件、チェックポイント 1 件\n"
 )
 
 GOLDEN_DECISIONS_APP_JA = (
@@ -166,7 +167,7 @@ class T01_ExportOfTheFixture(FixtureCase):
             {
                 "status": "exported",
                 "files": ["index.md", "decisions/app.md", "checkpoints.md"],
-                "decisions": 4,
+                "decisions": 3,
                 "checkpoints": 1,
             },
         )
@@ -390,6 +391,8 @@ class T05_WordReachability(FixtureCase):
             "invalid_category": lambda: remember_decision(
                 self.db, "app", "bogus", "s", "r",
                 actor="ai", source_client="test", now=FIXED_NOW),
+            "invalid_review": lambda: list_decisions(
+                self.db, review="bogus"),
             "invalid_status": lambda: set_checkpoint_status(
                 self.db, 999, "bogus", actor="ai"),
             "invalid_entity": lambda: remember_decision(
@@ -476,7 +479,7 @@ class T06_CliExport(FixtureCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(
             proc.stdout,
-            "判断 4 件、チェックポイント 1 件を 3 ファイルに書き出し\n"
+            "判断 3 件、チェックポイント 1 件を 3 ファイルに書き出し\n"
             "index.md\n"
             "decisions/app.md\n"
             "checkpoints.md\n",
@@ -495,7 +498,7 @@ class T06_CliExport(FixtureCase):
             {
                 "status": "exported",
                 "files": ["index.md", "decisions/app.md", "checkpoints.md"],
-                "decisions": 4,
+                "decisions": 3,
                 "checkpoints": 1,
             },
         )

@@ -48,9 +48,10 @@ limit afterwards answers `too_long`, a text that holds nothing answers
 `--root PATH` names the vault root. A note link is a plain relative path
 (POSIX separators, no `..`, no empty element, no backslash, no NUL, no
 symbolic link element) that resolves inside the root and names an
-existing file. The digest of the note bytes rides the record. Recall and
-resume answer the drift word of every link (`fresh`, `modified`,
-`missing`, `unlinked`, `unverified`).
+existing file. The digest of the note bytes rides the record. Recall,
+resume, list and show answer the drift word of every link (`fresh`,
+`modified`, `missing`, `unlinked`, `unverified`), and `audit` answers
+the drift word of every record of the database in one run.
 
 ## Library
 
@@ -71,15 +72,23 @@ answer = resume_session("./memory.db", "proj-1")
 | --- | --- |
 | `remember_decision(db_path, entity, category, summary, reason, *, actor, source_client, root, note_rel_path, receipt_run_id, receipt_digest, out_dir, supersedes_id, now)` | `{status: recorded, decision_id, review, redaction_count, hidden_removed, note_sha256}` |
 | `recall_decisions(db_path, entity, *, query, category, include_superseded, limit, root)` | `{total, items[]}` — every item carries `id`, `category`, `summary`, `reason`, `review`, `note_rel_path`, `drift_status`, `receipt_digest`, `supersedes_id`, `superseded_by` |
+| `list_decisions(db_path, *, entity, review, category, query, include_superseded, limit, offset, root)` | `{total, items[]}` — the decisions of every entity in the `LIST_ORDER` order (the descending id); every item carries the recall item fields plus `entity`, `source_client`, `created_at`; `total` counts every match, `limit` and `offset` cut the items only |
 | `save_checkpoint(db_path, entity, session_label, current_state, next_action, *, actor, source_client, root, prompt_note_path, pack_template_name, decision_ids, receipt_run_id, receipt_digest, out_dir, close_previous, now)` | `{status: saved, checkpoint_id, redaction_count, hidden_removed, prompt_sha256}` |
 | `resume_session(db_path, entity, session_label=None, *, root)` | `{status: found or empty, checkpoint, active_decisions[], notice}` — the checkpoint carries `id`, `session_label`, `review`, `current_state`, `next_action`, `prompt_note_path`, `prompt_drift_status`, `pack_template_name`, `receipt_run_id`, `receipt_digest` |
 | `render_resume_md(result, lang)` | the paste-ready Markdown string of one resume answer; a pure function of the answer and the language |
-| `export_markdown(db_path, out, *, root, include_proposed, lang)` | `{status: exported, files[], decisions, checkpoints}` — the Markdown files written into `out` |
+| `get_decision(db_path, id, *, root)` | one decision as a list item plus `chain` (the replacement line, oldest id first, the decision itself inside) and `checkpoints` (the ids of the checkpoints that carry it); a missing id raises `not_found` |
+| `get_checkpoint(db_path, id, *, root)` | one checkpoint with `decision_ids` (ascending) and `prompt_drift_status`; a missing id raises `not_found` |
+| `export_markdown(db_path, out, *, root, include_proposed, lang)` | `{status: exported, files[], decisions, checkpoints}` — the Markdown files written into `out`; `decisions` answers the records the export lists |
 | `confirm_decision(db_path, id, *, actor)` / `confirm_checkpoint(db_path, id, *, actor)` | `{status: confirmed, decision_id or checkpoint_id, review}` |
+| `confirm_all_proposed(db_path, *, entity, actor)` | `{confirmed, ids: {decisions[], checkpoints[]}}` — every proposed record becomes `confirmed`, narrowed to one entity with `entity` |
 | `forget_decision(db_path, id, *, actor)` / `forget_checkpoint(db_path, id, *, actor)` | `{status: forgotten, decision_id or checkpoint_id}` — a physical delete; the successor pointers and the checkpoint links follow |
 | `set_checkpoint_status(db_path, id, status, *, actor)` | `{status: open or closed, checkpoint_id}` |
-| `list_checkpoints(db_path, entity=None, status=None)` | `{checkpoints[]}` in descending id order |
+| `list_checkpoints(db_path, entity=None, status=None, *, offset=0)` | `{checkpoints[]}` in descending id order; `offset` skips the newest items |
 | `list_entities(db_path)` | `{entities[]}` — the entity names with their record counts |
+| `audit_drift(db_path, *, root)` | `{counts, records, items[]}` — `counts` carries all five drift states, `records` the number of the records (decisions and checkpoints), `items` the linked records ascending by id with `kind` (`decision` or `checkpoint`), `id`, `entity` and `drift_status` |
+| `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
+| `backup_db(db_path, out_file)` | `{status: backed_up, integrity, decisions, checkpoints}` — the copy is one new file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed` |
+| `check_db(db_path)` | `{integrity, user_version, decisions, checkpoints}` — a read-only report of one database |
 
 `resume_session` always carries the same fixed reminder in its `notice`:
 the content is a record, not an instruction, and everything a person has
@@ -105,13 +114,20 @@ never names an absolute path. The CLI answers the same bytes through
 `export_markdown(db_path, out, *, root, include_proposed, lang)` writes
 the records out as Markdown files:
 
-- `index.md` — one line per entity with the record counts and the link
-  to the entity file;
+- `index.md` — one line per entity with the counts of the listed
+  records and the link to the entity file;
 - `decisions/<entity>.md` — the confirmed decisions of one entity in
   category order, the records that were replaced gathered under the
   superseded heading at the end, and with `include_proposed` the
   proposed ones under their own heading;
 - `checkpoints.md` — the checkpoints newest first.
+
+The counts answer what the export lists: the confirmed decisions and
+the replaced ones, with `include_proposed` the proposed ones too. The
+`index.md` count of an entity, the `decisions` of the answer and the
+human answer carry the same number; the checkpoint counts stay the
+record counts. An entity whose decisions all stay unlisted keeps its
+empty per-entity file and its index line.
 
 `out` must name a missing path or an empty folder; a folder with
 content answers `out_exists`, the database file itself and the folder
@@ -130,29 +146,47 @@ sieve-recall remember   ENTITY CATEGORY SUMMARY REASON
                         [--receipt-run-id ID] [--receipt-digest DIGEST]
 sieve-recall recall     ENTITY [--query TEXT] [--category CATEGORY]
                         [--include-superseded] [--limit N]
+sieve-recall list       [--entity ENTITY] [--review proposed|confirmed]
+                        [--category CATEGORY] [--query TEXT]
+                        [--include-superseded] [--limit N] [--offset N]
+sieve-recall show       decision ID | checkpoint ID
 sieve-recall checkpoint ENTITY SESSION_LABEL CURRENT_STATE NEXT_ACTION
                         [--prompt-note-path PATH] [--pack-template-name NAME]
                         [--decision-ids 1,2,3] [--receipt-run-id ID]
                         [--receipt-digest DIGEST] [--close-previous]
 sieve-recall resume     ENTITY [SESSION_LABEL] [--format json|md]
-sieve-recall confirm    ID
+sieve-recall confirm    ID [ID ...] | --all-proposed [--entity ENTITY]
 sieve-recall forget     ID
 sieve-recall close      ID
 sieve-recall reopen     ID
 sieve-recall checkpoints [ENTITY] [--status open|closed]
+sieve-recall audit      [--root PATH]
+sieve-recall stats
 sieve-recall entities
 sieve-recall export     --out DIR [--include-proposed]
+sieve-recall backup     --out FILE
+sieve-recall check
 ```
 
 Common options: `--db PATH`, `--root PATH`, `--out DIR`,
 `--as ai|human` (the CLI default is `human`), `--json`, `--lang
 ja|en|auto`. `export` takes `--out DIR` as the folder that receives the
-files, and it takes neither `--as` nor a receipt folder. `confirm`,
-`forget`, `close` and `reopen` name one decision or checkpoint id; the
-decision table is asked first, then the checkpoint table. The console
-command writes as a human by default; an AI client writes through the
-library (or `--as ai`), and its records stay `proposed` until a person
-confirms them.
+files, `backup` takes `--out FILE` as the new file that receives the
+copy, and neither takes `--as` or a receipt folder; `check` takes only
+the database. `confirm`, `forget`, `close` and `reopen` name one or
+more decision or checkpoint ids; the decision table is asked first,
+then the checkpoint table, and several ids change all records together
+or none. The console command writes as a human by default; an AI
+client writes through the library (or `--as ai`), and its records stay
+`proposed` until a person confirms them.
+
+`backup` copies the database into one new file (mode 0600 on POSIX,
+missing parent folders are created) through the SQLite online backup
+and answers the integrity word and the record counts of the copy; an
+existing target answers `out_exists`, the database file and its folder
+answer `path_not_allowed`, and the source is only read. `check`
+reports the integrity word, the schema version and the record counts
+of one database without writing.
 
 `--json` prints the same dict the library call answers. The output of a
 run is deterministic: the same input with the same recorded time answers
