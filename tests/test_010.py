@@ -101,6 +101,7 @@ class T01_VocabularyConstants(unittest.TestCase):
                 "db_unusable",
                 "db_version_unsupported",
                 "not_found",
+                "out_exists",
             ),
         )
 
@@ -119,7 +120,7 @@ class T01_VocabularyConstants(unittest.TestCase):
         )
 
     def test_module_version(self):
-        self.assertEqual(sieve_recall.__version__, "0.1.0")
+        self.assertEqual(sieve_recall.__version__, "0.2.0")
 
 
 class T02_NewDatabase(unittest.TestCase):

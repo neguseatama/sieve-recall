@@ -73,6 +73,8 @@ answer = resume_session("./memory.db", "proj-1")
 | `recall_decisions(db_path, entity, *, query, category, include_superseded, limit, root)` | `{total, items[]}` — every item carries `id`, `category`, `summary`, `reason`, `review`, `note_rel_path`, `drift_status`, `receipt_digest`, `supersedes_id`, `superseded_by` |
 | `save_checkpoint(db_path, entity, session_label, current_state, next_action, *, actor, source_client, root, prompt_note_path, pack_template_name, decision_ids, receipt_run_id, receipt_digest, out_dir, close_previous, now)` | `{status: saved, checkpoint_id, redaction_count, hidden_removed, prompt_sha256}` |
 | `resume_session(db_path, entity, session_label=None, *, root)` | `{status: found or empty, checkpoint, active_decisions[], notice}` — the checkpoint carries `id`, `session_label`, `review`, `current_state`, `next_action`, `prompt_note_path`, `prompt_drift_status`, `pack_template_name`, `receipt_run_id`, `receipt_digest` |
+| `render_resume_md(result, lang)` | the paste-ready Markdown string of one resume answer; a pure function of the answer and the language |
+| `export_markdown(db_path, out, *, root, include_proposed, lang)` | `{status: exported, files[], decisions, checkpoints}` — the Markdown files written into `out` |
 | `confirm_decision(db_path, id, *, actor)` / `confirm_checkpoint(db_path, id, *, actor)` | `{status: confirmed, decision_id or checkpoint_id, review}` |
 | `forget_decision(db_path, id, *, actor)` / `forget_checkpoint(db_path, id, *, actor)` | `{status: forgotten, decision_id or checkpoint_id}` — a physical delete; the successor pointers and the checkpoint links follow |
 | `set_checkpoint_status(db_path, id, status, *, actor)` | `{status: open or closed, checkpoint_id}` |
@@ -86,6 +88,40 @@ not confirmed stays `proposed`.
 The library default actor is `ai`; the human-only operations take
 `actor="human"` to run.
 
+## The markdown answers
+
+`render_resume_md(result, lang)` shapes one `resume_session` answer
+into paste-ready Markdown for the top of the next session: the fixed
+notice first, then the open checkpoint (its session label, its state
+and its next action), the confirmed decisions in `DECISION_CATEGORIES`
+order, the proposed ones under their own heading and the drifted items
+with their id and state word. The heading words ride the closed
+`RESUME_MD_HEADINGS` vocabulary (`ja` and `en`); every body field is
+collapsed to one line, so stored text never passes for a heading or a
+bullet; the answer carries at most `MAX_RECALL_ITEMS` decisions and
+never names an absolute path. The CLI answers the same bytes through
+`resume --format md`.
+
+`export_markdown(db_path, out, *, root, include_proposed, lang)` writes
+the records out as Markdown files:
+
+- `index.md` — one line per entity with the record counts and the link
+  to the entity file;
+- `decisions/<entity>.md` — the confirmed decisions of one entity in
+  category order, the records that were replaced gathered under the
+  superseded heading at the end, and with `include_proposed` the
+  proposed ones under their own heading;
+- `checkpoints.md` — the checkpoints newest first.
+
+`out` must name a missing path or an empty folder; a folder with
+content answers `out_exists`, the database file itself and the folder
+the database sits in answer `path_not_allowed`, and `out` may sit
+inside the vault root. Every file is built in a temporary folder that
+is renamed into place at the end, so the export is all-or-nothing, and
+the database is only read. The same database answers the same bytes.
+The entity names match the entity form, so they ride the file names
+unchanged.
+
 ## CLI
 
 ```
@@ -98,22 +134,25 @@ sieve-recall checkpoint ENTITY SESSION_LABEL CURRENT_STATE NEXT_ACTION
                         [--prompt-note-path PATH] [--pack-template-name NAME]
                         [--decision-ids 1,2,3] [--receipt-run-id ID]
                         [--receipt-digest DIGEST] [--close-previous]
-sieve-recall resume     ENTITY [SESSION_LABEL]
+sieve-recall resume     ENTITY [SESSION_LABEL] [--format json|md]
 sieve-recall confirm    ID
 sieve-recall forget     ID
 sieve-recall close      ID
 sieve-recall reopen     ID
 sieve-recall checkpoints [ENTITY] [--status open|closed]
 sieve-recall entities
+sieve-recall export     --out DIR [--include-proposed]
 ```
 
 Common options: `--db PATH`, `--root PATH`, `--out DIR`,
 `--as ai|human` (the CLI default is `human`), `--json`, `--lang
-ja|en|auto`. `confirm`, `forget`, `close` and `reopen` name one decision
-or checkpoint id; the decision table is asked first, then the checkpoint
-table. The console command writes as a human by default; an AI client
-writes through the library (or `--as ai`), and its records stay
-`proposed` until a person confirms them.
+ja|en|auto`. `export` takes `--out DIR` as the folder that receives the
+files, and it takes neither `--as` nor a receipt folder. `confirm`,
+`forget`, `close` and `reopen` name one decision or checkpoint id; the
+decision table is asked first, then the checkpoint table. The console
+command writes as a human by default; an AI client writes through the
+library (or `--as ai`), and its records stay `proposed` until a person
+confirms them.
 
 `--json` prints the same dict the library call answers. The output of a
 run is deterministic: the same input with the same recorded time answers
