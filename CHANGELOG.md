@@ -1,3 +1,11 @@
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- `dump` writes every record of the database into one JSON file with the ids, the links and the note digests, the same bytes on every run, and `import` takes a dump file back in on another machine — all of it or none, every check of the write pipeline riding along, every record `proposed` until a person confirms it, and the records the database already holds are skipped.
+- `rename-entity` gives one project a new name across its decisions and checkpoints, and `forget-entity` deletes every record of one project after `--confirm` names the same project again.
+- The error words `invalid_dump`, `dump_version_unsupported`, `entity_exists` and `confirm_mismatch` join the closed vocabulary.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

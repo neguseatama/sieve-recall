@@ -1,4 +1,4 @@
-# Sieve Recall v0.3.0
+# Sieve Recall v0.4.0
 
 [English](https://github.com/neguseatama/sieve-recall/blob/main/README.md) | 日本語
 
@@ -13,7 +13,11 @@ AI の仕事の設計判断・前提・到達点を、ローカルの 1 つの S
 書き出すので、ノートアプリ（Obsidian など）で読めます。`list` と
 `show` は全エンティティの記憶を見渡し、`audit` はデータベースのすべての
 ノートのリンクを 1 回で点検し、`backup` はデータベースの写しを新しい
-ファイルに取ります。
+ファイルに取ります。`dump` は記憶のすべての記録を 1 つの JSON の
+ファイルに書き出し、`import` がそのファイルを別の PC に取り込むので、
+記憶は PC の間を持ち運べ、書き出したファイルから戻せます。
+`rename-entity` はプロジェクトの名前を整え、`forget-entity` は 1 つの
+プロジェクトの記録をすべて消します。
 
 1. **判断** — `remember` が設計判断を 1 件記録します。区分（`goal`・`context`・`implementation`・`caveat`・`learning`）と短い要約と理由を持ち、1 つの判断は古い判断 1 つを上書きでき、`recall` は後継のない新しい判断から順に返します。
 2. **人の確認** — AI クライアントが書いた判断は、人が確認するまで `proposed` のままです。`confirm`・`forget` とチェックポイントの状態の変更は、人だけの操作です。
@@ -23,6 +27,7 @@ AI の仕事の設計判断・前提・到達点を、ローカルの 1 つの S
 6. **決定論的な答え** — 閉じた語彙・終了コード（0 = 正常、1 = 通知、2 = 誤り）・バイト単位で同じ `--json` 出力が安定し、オフラインで動きます。
 7. **引き継ぎテキストと書き出し** — `resume --format md` が resume の答えを次のセッションがそこから始められる Markdown に整え、`export` が記録を新しい空のフォルダへ Markdown のファイル群（索引・エンティティごとのファイル・チェックポイント）として書き出します。
 8. **見渡しと点検** — `list` が確認の状態・区分・本文の絞り込みで全エンティティの判断を返し、`show` が 1 件の判断やチェックポイントを置き換えの連なりごと詳しく返し、`audit` が全記録の変更検知を 1 回で数え、`stats` が件数を数え、`backup` と `check` がデータベースの写しを取って確かめます。
+9. **持ち運ぶ・整える** — `dump` がすべての記録を 1 つの JSON のファイルに書き出します（id・結びつき・ノートのダイジェストを含み、実行のたびに同じバイト列）。`import` はそのファイルをどの PC でも取り込みます。全部入るか何も変えないかで、書き込みと同じ点検をすべて通り、取り込まれた記録は人が確認するまで `proposed` です。`rename-entity` が 1 つのプロジェクトの名前を記録全体で変え、`forget-entity` は `--confirm` で同じ名前をもう一度指し示した後に、そのプロジェクトの記録をすべて消します。どちらも人だけの操作です。
 
 ## 使い方
 
@@ -80,6 +85,21 @@ integrity ok
 $ sieve-recall check --db ./memory.db --lang ja
 integrity ok
 user_version 1、判断 1 件、チェックポイント 1 件
+
+$ sieve-recall dump --db ./memory.db --out ./travels/memory.json --lang ja
+判断 1 件、チェックポイント 1 件のダンプを書き出し
+sha256 7bd37f2a91c3f05d8b0e4a2f6c9d1e3a5b7c9f0d2e4a6b8c0d2e4f6a8b0c2d4e
+
+$ sieve-recall import ./travels/memory.json --db ./memory-other.db --lang ja
+判断 1 件、チェックポイント 1 件を取り込み
+重複は判断 0 件、チェックポイント 0 件
+マスク 0 件
+
+$ sieve-recall rename-entity proj-1 proj-2 --db ./memory.db --lang ja
+判断 1 件、チェックポイント 1 件の名前を変え
+
+$ sieve-recall forget-entity proj-2 --confirm proj-2 --db ./memory.db --lang ja
+判断 1 件、チェックポイント 1 件を削除
 ```
 
 `resume` は開いているチェックポイントのうち id が一番大きいものと、

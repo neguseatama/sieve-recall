@@ -37,10 +37,14 @@ from sieve_recall import (  # noqa: E402
     ERROR_WORDS,
     RecallError,
     confirm_decision,
+    dump_db,
     export_markdown,
+    forget_entity,
+    import_dump,
     list_decisions,
     recall_decisions,
     remember_decision,
+    rename_entity,
     save_checkpoint,
     set_checkpoint_status,
 )
@@ -392,6 +396,16 @@ class T05_WordReachability(FixtureCase):
         blocked = self.base / "blocked"
         blocked.mkdir()
         (blocked / "keep.md").write_bytes(b"keep\n")
+        bad_dump = self.base / "bad-dump.json"
+        bad_dump.write_text('{"format": "nope", "version": 1}',
+                            encoding="utf-8")
+        self.bad_dump = bad_dump
+        newer_dump = self.base / "newer-dump.json"
+        newer_dump.write_text(
+            '{"format": "sieve-recall-dump", "version": 2}',
+            encoding="utf-8",
+        )
+        self.newer_dump = newer_dump
         self.triggers = {
             "invalid_category": lambda: remember_decision(
                 self.db, "app", "bogus", "s", "r",
@@ -439,6 +453,14 @@ class T05_WordReachability(FixtureCase):
             "not_found": lambda: confirm_decision(self.db, 999, actor="human"),
             "out_exists": lambda: export_markdown(
                 self.db, self.base / "blocked", root=self.root, lang="ja"),
+            "invalid_dump": lambda: import_dump(
+                self.db, self.bad_dump, actor="human"),
+            "dump_version_unsupported": lambda: import_dump(
+                self.db, self.newer_dump, actor="human"),
+            "entity_exists": lambda: rename_entity(
+                self.db, "app", "app", actor="human"),
+            "confirm_mismatch": lambda: forget_entity(
+                self.db, "app", actor="human", confirm="other"),
         }
 
     def _supersede_twice(self):

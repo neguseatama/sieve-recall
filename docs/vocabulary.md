@@ -103,6 +103,10 @@ prints it as `error <word>` with exit code 2.
 | `db_version_unsupported` | the database was written by a newer version |
 | `not_found` | a record id does not exist |
 | `out_exists` | the export folder already holds content, or the backup target names an existing file or folder |
+| `invalid_dump` | a dump file is not readable JSON, does not carry the dump format word and the version number, is larger than the size limit, or holds a record the engine refuses: an entity outside the form, a malformed field, a supersedes pointer that does not name an earlier decision of the same file and entity, or a link to a decision the file does not hold |
+| `dump_version_unsupported` | the dump file was written by a newer version |
+| `entity_exists` | the new name of a rename already holds records |
+| `confirm_mismatch` | the `--confirm` value of a forget-entity run does not name the same entity again |
 
 ## Limits
 
@@ -112,6 +116,7 @@ prints it as `error <word>` with exit code 2.
 | `MAX_QUERY_CHARS` | 100 | the length of one search query |
 | `MAX_LABEL_CHARS` | 100 | the length of one label field (source client, session label, pack template name); one line, no control characters |
 | `MAX_RECALL_ITEMS` | 100 | the largest answer size of one recall and one list |
+| `MAX_DUMP_BYTES` | 20 MiB | the largest size of one dump file that `import` reads |
 
 | Constant | Value | Meaning |
 | --- | --- | --- |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sieve_recall.py — Sieve Recall 0.2.0 (the memory engine and the CLI).
+"""sieve_recall.py — Sieve Recall 0.4.0 (the memory engine and the CLI).
 
 Library and command-line tool that keep the design choices, the premises
 and the progress of AI work in one local SQLite database, so the next
@@ -29,6 +29,12 @@ with a word from ERROR_WORDS):
                            Markdown for the top of the next session.
 - export_markdown(...)   : write the records out as Markdown files into a
                            new empty folder.
+- dump_db(...)           : write every record into one JSON dump file that
+                           another machine can take back in.
+- import_dump(...)       : human-only; take every record of one dump file
+                           in, all of them or none, proposed by default.
+- rename_entity(...)     : human-only; rename one entity across its records.
+- forget_entity(...)     : human-only; delete every record of one entity.
 - confirm_decision(...) / confirm_checkpoint(...) : human-only review.
 - forget_decision(...) / forget_checkpoint(...)   : human-only removal.
 - set_checkpoint_status(...)                      : human-only open/close.
@@ -36,7 +42,8 @@ with a word from ERROR_WORDS):
 
 The CLI rides the same operations: `sieve-recall remember | recall |
 checkpoint | resume | confirm | forget | close | reopen | checkpoints |
-entities | export`. Exit codes: 0 = ok, 1 = notice (a write was masked,
+entities | export | backup | check | dump | import | rename-entity |
+forget-entity`. Exit codes: 0 = ok, 1 = notice (a write was masked,
 or a read saw `modified`, `missing` or `unverified` drift), 2 = error.
 
 Text never enters the database raw: hidden characters come off first,
@@ -65,7 +72,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -93,12 +100,22 @@ ERROR_WORDS = (
     "db_version_unsupported",
     "not_found",
     "out_exists",
+    "invalid_dump",
+    "dump_version_unsupported",
+    "entity_exists",
+    "confirm_mismatch",
 )
 
 MAX_TEXT_CHARS = 400
 MAX_QUERY_CHARS = 100
 MAX_LABEL_CHARS = 100
 MAX_RECALL_ITEMS = 100
+MAX_DUMP_BYTES = 20 * 1024 * 1024
+
+# The shape of a dump file: the format word and the version that
+# `import` accepts.
+DUMP_FORMAT = "sieve-recall-dump"
+DUMP_VERSION = 1
 
 # The item order of `list`: every listing rides the descending id.
 LIST_ORDER = "id_desc"
@@ -1988,6 +2005,635 @@ def check_db(db):
 
 
 # ---------------------------------------------------------------------------
+# dump and import
+
+
+def _dump_rows(conn):
+    """Every record as a plain dict, with the column names of the tables.
+
+    The decisions come ascending by id, the checkpoints too, and each
+    checkpoint carries `decision_ids`: the ids of the decisions it is
+    linked to, ascending.
+    """
+    decisions = []
+    for row in conn.execute(
+        "SELECT id, entity, category, summary, reason, source_client,"
+        " review, supersedes_id, root_id, note_rel_path, note_sha256,"
+        " receipt_run_id, receipt_digest, created_at"
+        " FROM decisions ORDER BY id"
+    ):
+        decisions.append(
+            {
+                "id": row[0],
+                "entity": row[1],
+                "category": row[2],
+                "summary": row[3],
+                "reason": row[4],
+                "source_client": row[5],
+                "review": row[6],
+                "supersedes_id": row[7],
+                "root_id": row[8],
+                "note_rel_path": row[9],
+                "note_sha256": row[10],
+                "receipt_run_id": row[11],
+                "receipt_digest": row[12],
+                "created_at": row[13],
+            }
+        )
+    checkpoints = []
+    for row in conn.execute(
+        "SELECT id, entity, session_label, source_client, status, review,"
+        " current_state, next_action, root_id, prompt_note_path,"
+        " prompt_note_sha256, pack_template_name, receipt_run_id,"
+        " receipt_digest, created_at"
+        " FROM checkpoints ORDER BY id"
+    ):
+        checkpoint_id = row[0]
+        linked = [
+            link_row[0]
+            for link_row in conn.execute(
+                "SELECT decision_id FROM checkpoint_decisions"
+                " WHERE checkpoint_id = ? ORDER BY decision_id",
+                (checkpoint_id,),
+            )
+        ]
+        checkpoints.append(
+            {
+                "id": checkpoint_id,
+                "entity": row[1],
+                "session_label": row[2],
+                "source_client": row[3],
+                "status": row[4],
+                "review": row[5],
+                "current_state": row[6],
+                "next_action": row[7],
+                "root_id": row[8],
+                "prompt_note_path": row[9],
+                "prompt_note_sha256": row[10],
+                "pack_template_name": row[11],
+                "receipt_run_id": row[12],
+                "receipt_digest": row[13],
+                "created_at": row[14],
+                "decision_ids": linked,
+            }
+        )
+    return decisions, checkpoints
+
+
+def dump_db(db, out_file):
+    """Write every record of one database into one new JSON dump file.
+
+    The dump is one new file (mode 0600 on POSIX, the missing parent
+    folders are created, mode 0700 on POSIX) and the source is only
+    read. A file at the target answers `out_exists` and nothing is
+    written; the database itself and any path in the folder the
+    database sits in answer `path_not_allowed`. The dump holds every
+    column of both tables (the `id` included) and no absolute path: the
+    `root_id` stays the hash. A failure in the middle leaves no file
+    behind. Two dumps of one database answer the same bytes: the text
+    holds no clock and no path of the machine.
+    """
+    out_path = Path(out_file).expanduser()
+    db_path = Path(db).expanduser()
+    out_real = os.path.realpath(out_path)
+    db_real = os.path.realpath(db_path)
+    if out_real == db_real or (
+        os.path.dirname(out_real) == os.path.dirname(db_real)
+    ):
+        raise RecallError("path_not_allowed")
+    if os.path.lexists(out_path):
+        raise RecallError("out_exists")
+    source = _connect_readonly(db)
+    try:
+        decisions, checkpoints = _dump_rows(source)
+    finally:
+        source.close()
+    payload = {
+        "format": DUMP_FORMAT,
+        "version": DUMP_VERSION,
+        "decisions": decisions,
+        "checkpoints": checkpoints,
+    }
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+    data = (text + "\n").encode("utf-8")
+    tmp_name = None
+    try:
+        parent = os.path.dirname(out_real) or "."
+        if not os.path.isdir(parent):
+            os.makedirs(parent)
+            if os.name == "posix":
+                os.chmod(parent, 0o700)
+        handle, tmp_name = tempfile.mkstemp(
+            prefix=".sieve-recall-dump-", dir=parent
+        )
+        with os.fdopen(handle, "wb") as handle_out:
+            handle_out.write(data)
+        os.replace(tmp_name, out_real)
+        tmp_name = None
+    except OSError as exc:
+        raise RecallError("path_not_allowed") from exc
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    return {
+        "status": "dumped",
+        "decisions": len(decisions),
+        "checkpoints": len(checkpoints),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def _import_required_text(entry, name):
+    """One required string field of a dump record."""
+    value = entry.get(name)
+    if not isinstance(value, str):
+        raise RecallError("invalid_dump")
+    return value
+
+
+def _import_optional_text(entry, name):
+    """One optional text field of a dump record: a string or empty."""
+    value = entry.get(name)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise RecallError("invalid_dump")
+    return value
+
+
+def _import_created_at(entry):
+    """The created_at field of one dump record, in the stored form."""
+    value = entry.get("created_at")
+    if not isinstance(value, str) or not _CREATED_AT_RE.fullmatch(value):
+        raise RecallError("invalid_dump")
+    return value
+
+
+def _import_id(entry, name):
+    """One integer id field of a dump record."""
+    if name not in entry:
+        raise RecallError("invalid_dump")
+    value = entry[name]
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise RecallError("invalid_dump")
+    return value
+
+
+def _import_supersedes(entry, entity, id_map, taken_targets):
+    """The supersedes pointer of one dump decision, mapped to the new id.
+
+    The pointer must name an earlier decision of the same file (the
+    order of the file holds the order of the records) of the same
+    entity, and no other decision may point at the same target, one
+    already stored or one taken in the same file.
+    """
+    raw = entry.get("supersedes_id")
+    if raw is None:
+        return None
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        raise RecallError("invalid_dump")
+    if raw not in id_map:
+        raise RecallError("invalid_dump")
+    if id_map[raw][1] != entity:
+        raise RecallError("invalid_dump")
+    new_id = id_map[raw][0]
+    if new_id in taken_targets:
+        raise RecallError("invalid_dump")
+    taken_targets.add(new_id)
+    return new_id
+
+
+def import_dump(db, in_file, *, actor="ai", keep_review=False):
+    """Human-only: take every record of one dump file into the database.
+
+    All of them go in or nothing changes. Every record rides the write
+    path before it is stored (the hidden characters, the masks, the
+    limits, the vocabularies), so the import is never a way around the
+    checks. The review state is `proposed` for every record unless
+    `keep_review` is set (human-only too). Records that the database
+    already holds, compared by the processed values of the identity
+    fields, are skipped. The ids are counted anew from the highest id
+    of the database, and the supersedes pointers and the checkpoint
+    links follow the new ids. The file is inspected before anything is
+    written: a malformed dump answers `invalid_dump`, a dump of a newer
+    version answers `dump_version_unsupported`.
+    """
+    _require_human(actor)
+    if keep_review not in (False, True):
+        raise TypeError("keep_review must be a bool")
+    path = Path(in_file).expanduser()
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise RecallError("invalid_dump") from exc
+    if size > MAX_DUMP_BYTES:
+        raise RecallError("invalid_dump")
+    try:
+        payload = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise RecallError("invalid_dump") from exc
+    if not isinstance(payload, dict):
+        raise RecallError("invalid_dump")
+    if payload.get("format") != DUMP_FORMAT:
+        raise RecallError("invalid_dump")
+    version = payload.get("version")
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise RecallError("invalid_dump")
+    if version > DUMP_VERSION:
+        raise RecallError("dump_version_unsupported")
+    if version < DUMP_VERSION:
+        raise RecallError("invalid_dump")
+    raw_decisions = payload.get("decisions")
+    raw_checkpoints = payload.get("checkpoints")
+    if not isinstance(raw_decisions, list) or not isinstance(
+        raw_checkpoints, list
+    ):
+        raise RecallError("invalid_dump")
+
+    conn = _connect(db)
+    try:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        existing_decision_keys = {
+            row
+            for row in conn.execute(
+                "SELECT entity, category, summary, reason, created_at,"
+                " source_client FROM decisions"
+            )
+        }
+        existing_checkpoint_keys = {
+            row
+            for row in conn.execute(
+                "SELECT entity, session_label, status, current_state,"
+                " next_action, created_at, source_client FROM checkpoints"
+            )
+        }
+        taken_targets = {
+            row[0]
+            for row in conn.execute(
+                "SELECT supersedes_id FROM decisions"
+                " WHERE supersedes_id IS NOT NULL"
+            )
+        }
+        next_decision_id = (
+            conn.execute("SELECT MAX(id) FROM decisions").fetchone()[0] or 0
+        ) + 1
+        next_checkpoint_id = (
+            conn.execute("SELECT MAX(id) FROM checkpoints").fetchone()[0] or 0
+        ) + 1
+
+        # The decisions: validate, mask and collect, write nothing yet.
+        decision_map = {}
+        added_decisions = 0
+        skipped_decisions = 0
+        redaction_count = 0
+        staged_decisions = []
+        for entry in raw_decisions:
+            if not isinstance(entry, dict):
+                raise RecallError("invalid_dump")
+            raw_id = _import_id(entry, "id")
+            if raw_id in decision_map or raw_id <= 0:
+                raise RecallError("invalid_dump")
+            entity = entry.get("entity")
+            if not isinstance(entity, str) or not _ENTITY_RE.fullmatch(entity):
+                raise RecallError("invalid_dump")
+            category = entry.get("category")
+            if category not in DECISION_CATEGORIES:
+                raise RecallError("invalid_category")
+            summary_text, summary_masks, _ = _prepare_text(
+                _import_required_text(entry, "summary")
+            )
+            reason_text, reason_masks, _ = _prepare_text(
+                _import_required_text(entry, "reason")
+            )
+            client = _check_label(
+                _import_required_text(entry, "source_client"), required=True
+            )
+            redaction_count += summary_masks + reason_masks
+            review = "proposed"
+            if keep_review:
+                review = entry.get("review")
+                if review not in REVIEW_STATES:
+                    raise RecallError("invalid_review")
+            created_at = _import_created_at(entry)
+            key = (entity, category, summary_text, reason_text,
+                   created_at, client)
+            if key in existing_decision_keys:
+                skipped_decisions += 1
+                stored = conn.execute(
+                    "SELECT id FROM decisions WHERE entity = ?"
+                    " AND category = ? AND summary = ? AND reason = ?"
+                    " AND created_at = ? AND source_client = ?",
+                    key,
+                ).fetchone()
+                decision_map[raw_id] = (stored[0], entity)
+                continue
+            supersedes_new = _import_supersedes(
+                entry, entity, decision_map, taken_targets
+            )
+            decision_map[raw_id] = (next_decision_id, entity)
+            staged_decisions.append(
+                (
+                    next_decision_id,
+                    entity,
+                    category,
+                    summary_text,
+                    reason_text,
+                    client,
+                    review,
+                    supersedes_new,
+                    _import_optional_text(entry, "root_id"),
+                    _import_optional_text(entry, "note_rel_path"),
+                    _import_optional_text(entry, "note_sha256"),
+                    _import_optional_text(entry, "receipt_run_id"),
+                    _check_digest(
+                        _import_optional_text(entry, "receipt_digest")
+                    ),
+                    created_at,
+                )
+            )
+            existing_decision_keys.add(key)
+            next_decision_id += 1
+            added_decisions += 1
+
+        # The checkpoints: the same steps, the links mapped to the new ids.
+        added_checkpoints = 0
+        skipped_checkpoints = 0
+        staged_checkpoints = []
+        for entry in raw_checkpoints:
+            if not isinstance(entry, dict):
+                raise RecallError("invalid_dump")
+            entity = entry.get("entity")
+            if not isinstance(entity, str) or not _ENTITY_RE.fullmatch(entity):
+                raise RecallError("invalid_dump")
+            label = _check_label(
+                _import_required_text(entry, "session_label"), required=True
+            )
+            status = entry.get("status")
+            if status not in CHECKPOINT_STATUSES:
+                raise RecallError("invalid_status")
+            state_text, state_masks, _ = _prepare_text(
+                _import_required_text(entry, "current_state")
+            )
+            action_text, action_masks, _ = _prepare_text(
+                _import_required_text(entry, "next_action")
+            )
+            client = _check_label(
+                _import_required_text(entry, "source_client"), required=True
+            )
+            template = _check_label(
+                _import_optional_text(entry, "pack_template_name"),
+                required=False,
+            )
+            redaction_count += state_masks + action_masks
+            review = "proposed"
+            if keep_review:
+                review = entry.get("review")
+                if review not in REVIEW_STATES:
+                    raise RecallError("invalid_review")
+            created_at = _import_created_at(entry)
+            key = (entity, label, status, state_text, action_text,
+                   created_at, client)
+            if key in existing_checkpoint_keys:
+                skipped_checkpoints += 1
+                continue
+            raw_links = entry.get("decision_ids")
+            if raw_links is None:
+                raw_links = []
+            if not isinstance(raw_links, list):
+                raise RecallError("invalid_dump")
+            linked_new = []
+            seen_links = set()
+            for raw_link in raw_links:
+                if not isinstance(raw_link, int) or isinstance(raw_link, bool):
+                    raise RecallError("invalid_dump")
+                if raw_link not in decision_map:
+                    raise RecallError("invalid_dump")
+                new_link = decision_map[raw_link][0]
+                if new_link not in seen_links:
+                    seen_links.add(new_link)
+                    linked_new.append(new_link)
+            staged_checkpoints.append(
+                (
+                    next_checkpoint_id,
+                    entity,
+                    label,
+                    client,
+                    status,
+                    review,
+                    state_text,
+                    action_text,
+                    _import_optional_text(entry, "root_id"),
+                    _import_optional_text(entry, "prompt_note_path"),
+                    _import_optional_text(entry, "prompt_note_sha256"),
+                    template,
+                    _import_optional_text(entry, "receipt_run_id"),
+                    _check_digest(
+                        _import_optional_text(entry, "receipt_digest")
+                    ),
+                    created_at,
+                    linked_new,
+                )
+            )
+            existing_checkpoint_keys.add(key)
+            next_checkpoint_id += 1
+            added_checkpoints += 1
+
+        # Everything checked: one write for all of it, or none of it.
+        for (new_id, entity, category, summary_text, reason_text, client,
+             review, supersedes_new, root_id, note_rel, note_sha, run_id,
+             digest, created_at) in staged_decisions:
+            conn.execute(
+                "INSERT INTO decisions (id, entity, category, summary,"
+                " reason, source_client, review, supersedes_id, root_id,"
+                " note_rel_path, note_sha256, receipt_run_id,"
+                " receipt_digest, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_id,
+                    entity,
+                    category,
+                    summary_text,
+                    reason_text,
+                    client,
+                    review,
+                    supersedes_new,
+                    root_id,
+                    note_rel,
+                    note_sha,
+                    run_id,
+                    digest,
+                    created_at,
+                ),
+            )
+        for (new_id, entity, label, client, status, review, state_text,
+             action_text, root_id, prompt_rel, prompt_sha, template,
+             run_id, digest, created_at, linked_new) in staged_checkpoints:
+            conn.execute(
+                "INSERT INTO checkpoints (id, entity, session_label,"
+                " source_client, status, review, current_state,"
+                " next_action, root_id, prompt_note_path,"
+                " prompt_note_sha256, pack_template_name, receipt_run_id,"
+                " receipt_digest, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_id,
+                    entity,
+                    label,
+                    client,
+                    status,
+                    review,
+                    state_text,
+                    action_text,
+                    root_id,
+                    prompt_rel,
+                    prompt_sha,
+                    template,
+                    run_id,
+                    digest,
+                    created_at,
+                ),
+            )
+            for link_id in linked_new:
+                conn.execute(
+                    "INSERT INTO checkpoint_decisions"
+                    " (checkpoint_id, decision_id) VALUES (?, ?)",
+                    (new_id, link_id),
+                )
+        conn.execute("COMMIT")
+    except RecallError:
+        _quiet_rollback(conn)
+        raise
+    except sqlite3.Error as exc:
+        _quiet_rollback(conn)
+        raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+    return {
+        "status": "imported",
+        "added": {
+            "decisions": added_decisions,
+            "checkpoints": added_checkpoints,
+        },
+        "skipped": {
+            "decisions": skipped_decisions,
+            "checkpoints": skipped_checkpoints,
+        },
+        "redaction_count": redaction_count,
+    }
+
+
+def _quiet_rollback(conn):
+    """Roll one explicit transaction back, never raising."""
+    try:
+        conn.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
+def rename_entity(db, old, new, *, actor="ai"):
+    """Human-only: rename one entity across its decisions and checkpoints.
+
+    The new name must match the entity form (`invalid_entity`), the old
+    name must hold at least one record (`target_not_found`) and the new
+    name must not be taken (`entity_exists`). Nothing changes when the
+    rename is refused.
+    """
+    _require_human(actor)
+    _check_entity(new)
+    conn = _connect(db)
+    try:
+        decision_count = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE entity = ?", (old,)
+        ).fetchone()[0]
+        checkpoint_count = conn.execute(
+            "SELECT COUNT(*) FROM checkpoints WHERE entity = ?", (old,)
+        ).fetchone()[0]
+        if decision_count == 0 and checkpoint_count == 0:
+            raise RecallError("target_not_found")
+        taken = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM decisions WHERE entity = ?)"
+            " + (SELECT COUNT(*) FROM checkpoints WHERE entity = ?)",
+            (new, new),
+        ).fetchone()[0]
+        if taken:
+            raise RecallError("entity_exists")
+        conn.execute(
+            "UPDATE decisions SET entity = ? WHERE entity = ?", (new, old)
+        )
+        conn.execute(
+            "UPDATE checkpoints SET entity = ? WHERE entity = ?", (new, old)
+        )
+        conn.commit()
+    except RecallError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as exc:
+        conn.rollback()
+        raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+    return {
+        "status": "renamed",
+        "decisions": decision_count,
+        "checkpoints": checkpoint_count,
+    }
+
+
+def forget_entity(db, entity, *, actor="ai", confirm=None):
+    """Human-only: delete every record of one entity.
+
+    `confirm` must name the same entity (`confirm_mismatch` otherwise)
+    and the entity must hold at least one record (`target_not_found`
+    otherwise). The decisions, the checkpoints and the links go in one
+    transaction; nothing changes when the removal is refused.
+    """
+    _require_human(actor)
+    if confirm != entity:
+        raise RecallError("confirm_mismatch")
+    _check_entity(entity)
+    conn = _connect(db)
+    try:
+        decision_count = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE entity = ?", (entity,)
+        ).fetchone()[0]
+        checkpoint_count = conn.execute(
+            "SELECT COUNT(*) FROM checkpoints WHERE entity = ?", (entity,)
+        ).fetchone()[0]
+        if decision_count == 0 and checkpoint_count == 0:
+            raise RecallError("target_not_found")
+        conn.execute(
+            "DELETE FROM checkpoint_decisions WHERE decision_id IN"
+            " (SELECT id FROM decisions WHERE entity = ?)",
+            (entity,),
+        )
+        conn.execute(
+            "DELETE FROM checkpoint_decisions WHERE checkpoint_id IN"
+            " (SELECT id FROM checkpoints WHERE entity = ?)",
+            (entity,),
+        )
+        conn.execute("DELETE FROM checkpoints WHERE entity = ?", (entity,))
+        conn.execute("DELETE FROM decisions WHERE entity = ?", (entity,))
+        conn.commit()
+    except RecallError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as exc:
+        conn.rollback()
+        raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+    return {
+        "status": "forgotten",
+        "decisions": decision_count,
+        "checkpoints": checkpoint_count,
+    }
+
+
+# ---------------------------------------------------------------------------
 # command line interface
 
 
@@ -2141,6 +2787,62 @@ def build_argparser():
                           help="check the database integrity and the counts")
     sub.add_argument("--db", default=None, metavar="PATH",
                      help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
+    sub = subs.add_parser("dump",
+                          help="write every record into one JSON dump file")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("--out", required=True, metavar="FILE",
+                     help="new file that receives the dump")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
+    sub = subs.add_parser("import",
+                          help="take the records of one dump file in (human)")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("file", metavar="FILE",
+                     help="dump file that holds the records")
+    sub.add_argument("--keep-review", action="store_true",
+                     help="keep the review states of the file")
+    sub.add_argument("--as", dest="actor", default="human", metavar="ai|human",
+                     help="who writes (default: human)")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
+    sub = subs.add_parser("rename-entity",
+                          help="rename one entity across its records (human)")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("old", metavar="OLD",
+                     help="the entity as it is named now")
+    sub.add_argument("new", metavar="NEW",
+                     help="the name the entity takes")
+    sub.add_argument("--as", dest="actor", default="human", metavar="ai|human",
+                     help="who writes (default: human)")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
+    sub = subs.add_parser("forget-entity",
+                          help="delete every record of one entity (human)")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("entity", metavar="ENTITY",
+                     help="the entity whose records go away")
+    sub.add_argument("--confirm", required=True, metavar="ENTITY",
+                     help="the same entity, again, on purpose")
+    sub.add_argument("--as", dest="actor", default="human", metavar="ai|human",
+                     help="who writes (default: human)")
     sub.add_argument("--json", action="store_true",
                      help="print the result as JSON")
     sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
@@ -2317,6 +3019,19 @@ def _run_command(args):
     elif args.command == "check":
         result = check_db(db)
         notice = result["integrity"] != "ok"
+    elif args.command == "dump":
+        result = dump_db(db, args.out)
+    elif args.command == "import":
+        result = import_dump(
+            db, args.file, actor=args.actor, keep_review=args.keep_review
+        )
+        notice = result["redaction_count"] > 0
+    elif args.command == "rename-entity":
+        result = rename_entity(db, args.old, args.new, actor=args.actor)
+    elif args.command == "forget-entity":
+        result = forget_entity(
+            db, args.entity, actor=args.actor, confirm=args.confirm
+        )
     else:  # pragma: no cover - argparse already rejected other commands
         raise _OptionError("unknown command")
     return result, notice
@@ -2625,6 +3340,58 @@ def _human_text(command, result, lang):
                     f" checkpoints {item['checkpoints']}\n"
                 )
         return "".join(lines)
+    if command == "dump":
+        if ja:
+            return (
+                f"判断 {result['decisions']} 件、"
+                f"チェックポイント {result['checkpoints']} 件の"
+                f"ダンプを書き出し\n"
+                f"sha256 {result['sha256']}\n"
+            )
+        return (
+            f"dump written with {result['decisions']} decisions and"
+            f" {result['checkpoints']} checkpoints\n"
+            f"sha256 {result['sha256']}\n"
+        )
+    if command == "import":
+        added = result["added"]
+        skipped = result["skipped"]
+        if ja:
+            return (
+                f"判断 {added['decisions']} 件、"
+                f"チェックポイント {added['checkpoints']} 件を取り込み\n"
+                f"重複は判断 {skipped['decisions']} 件、"
+                f"チェックポイント {skipped['checkpoints']} 件\n"
+                f"マスク {result['redaction_count']} 件\n"
+            )
+        return (
+            f"imported {added['decisions']} decisions and"
+            f" {added['checkpoints']} checkpoints\n"
+            f"skipped {skipped['decisions']} decisions and"
+            f" {skipped['checkpoints']} checkpoints\n"
+            f"masks {result['redaction_count']}\n"
+        )
+    if command == "rename-entity":
+        if ja:
+            return (
+                f"判断 {result['decisions']} 件、"
+                f"チェックポイント {result['checkpoints']} 件の"
+                f"名前を変え\n"
+            )
+        return (
+            f"renamed {result['decisions']} decisions and"
+            f" {result['checkpoints']} checkpoints\n"
+        )
+    if command == "forget-entity":
+        if ja:
+            return (
+                f"判断 {result['decisions']} 件、"
+                f"チェックポイント {result['checkpoints']} 件を削除\n"
+            )
+        return (
+            f"forgot {result['decisions']} decisions and"
+            f" {result['checkpoints']} checkpoints\n"
+        )
     raise _OptionError("unknown command")  # pragma: no cover
 
 

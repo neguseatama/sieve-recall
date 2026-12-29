@@ -1,4 +1,4 @@
-# Sieve Recall v0.3.0
+# Sieve Recall v0.4.0
 
 English | [日本語](https://github.com/neguseatama/sieve-recall/blob/main/README.ja.md)
 
@@ -14,7 +14,11 @@ paste-ready Markdown for the top of the next session, and `export`
 writes the records out as Markdown files to read in a note app such as
 Obsidian. `list` and `show` walk the whole memory across the entities,
 `audit` checks every note link of the database in one run, and
-`backup` keeps one copy of the database in a new file.
+`backup` keeps one copy of the database in a new file. `dump` writes
+the whole memory into one JSON file that another machine takes back in
+with `import`, so the memory travels between the computers and comes
+back from the dump file, and `rename-entity` and `forget-entity` tidy
+the names of the projects.
 
 1. **Decisions** — `remember` records one design decision with a category
    (`goal`, `context`, `implementation`, `caveat`, `learning`), a short
@@ -52,6 +56,14 @@ Obsidian. `list` and `show` walk the whole memory across the entities,
    line, `audit` counts every record by its drift word in one run,
    `stats` counts the records, and `backup`/`check` take and verify
    one copy of the database.
+9. **The memory on the move** — `dump` writes every record into one
+   JSON file with the ids, the links and the note digests, the same
+   bytes on every run; `import` takes a dump file in on any machine,
+   all of it or none, with every check of the write pipeline riding
+   along and every record `proposed` until a person confirms it;
+   `rename-entity` gives one project a new name across its records,
+   and `forget-entity` deletes every record of one project after
+   `--confirm` names it again. Both are human-only.
 
 ## What it does
 
@@ -109,6 +121,21 @@ integrity ok
 $ sieve-recall check --db ./memory.db
 integrity ok
 user_version 1, decisions 1, checkpoints 1
+
+$ sieve-recall dump --db ./memory.db --out ./travels/memory.json
+dump written with 1 decisions and 1 checkpoints
+sha256 7bd37f2a91c3f05d8b0e4a2f6c9d1e3a5b7c9f0d2e4a6b8c0d2e4f6a8b0c2d4e
+
+$ sieve-recall import ./travels/memory.json --db ./memory-other.db
+imported 1 decisions and 1 checkpoints
+skipped 0 decisions and 0 checkpoints
+masks 0
+
+$ sieve-recall rename-entity proj-1 proj-2 --db ./memory.db
+renamed 1 decisions and 1 checkpoints
+
+$ sieve-recall forget-entity proj-2 --confirm proj-2 --db ./memory.db
+forgot 1 decisions and 1 checkpoints
 ```
 
 `resume` answers the open checkpoint with the highest id, the decisions

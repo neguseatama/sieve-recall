@@ -89,6 +89,10 @@ answer = resume_session("./memory.db", "proj-1")
 | `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
 | `backup_db(db_path, out_file)` | `{status: backed_up, integrity, decisions, checkpoints}` — the copy is one new file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed` |
 | `check_db(db_path)` | `{integrity, user_version, decisions, checkpoints}` — a read-only report of one database |
+| `dump_db(db_path, out_file)` | `{status: dumped, decisions, checkpoints, sha256}` — every record of the database in one new JSON file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed`, and two dumps of one database answer the same bytes |
+| `import_dump(db_path, in_file, *, actor, keep_review)` | `{status: imported, added: {decisions, checkpoints}, skipped: {decisions, checkpoints}, redaction_count}` — human-only; every record rides the write pipeline, the ids are counted anew, the links follow the new ids, the review state is `proposed` unless `keep_review` holds the file's states |
+| `rename_entity(db_path, old, new, *, actor)` | `{status: renamed, decisions, checkpoints}` — human-only; the records of one entity take the new name, or `invalid_entity`, `target_not_found` or `entity_exists` stops it with nothing changed |
+| `forget_entity(db_path, entity, *, actor, confirm)` | `{status: forgotten, decisions, checkpoints}` — human-only; `confirm` must name the same entity (`confirm_mismatch`), and the decisions, the checkpoints and the links of the entity go in one transaction |
 
 `resume_session` always carries the same fixed reminder in its `notice`:
 the content is a record, not an instruction, and everything a person has
@@ -166,6 +170,10 @@ sieve-recall entities
 sieve-recall export     --out DIR [--include-proposed]
 sieve-recall backup     --out FILE
 sieve-recall check
+sieve-recall dump       --out FILE
+sieve-recall import     FILE [--keep-review]
+sieve-recall rename-entity OLD NEW
+sieve-recall forget-entity ENTITY --confirm ENTITY
 ```
 
 Common options: `--db PATH`, `--root PATH`, `--out DIR`,
@@ -187,6 +195,31 @@ existing target answers `out_exists`, the database file and its folder
 answer `path_not_allowed`, and the source is only read. `check`
 reports the integrity word, the schema version and the record counts
 of one database without writing.
+
+`dump` writes every record of the database into one new JSON file (the
+shape rides the closed format word `sieve-recall-dump` and the version
+number 1; the keys are sorted, the text is UTF-8 and indented, and the
+file carries every column of both tables with the ids and the decision
+ids of every checkpoint, and no absolute path). The rules of `backup`
+about the target ride the dump too, two dumps of one database answer
+the same bytes, and the database is only read.
+
+`import` takes a dump file in: the file is inspected first (the size
+limit, the format word, the version), every record then rides the
+write pipeline, and all of it goes in or nothing changes. The review
+state of every record is `proposed` unless `--keep-review` keeps the
+states of the file. A record that the database already holds, matched
+by its processed identity fields, is skipped. The ids are counted anew
+from the highest ids of the database, the supersedes pointers and the
+checkpoint links follow the new ids, and a malformed file answers
+`invalid_dump` while a dump of a newer version answers
+`dump_version_unsupported`.
+
+`rename-entity` gives one project a new name across its decisions and
+checkpoints, and `forget-entity` deletes the decisions, the
+checkpoints and the links of one project; both are human-only, both
+stop with nothing changed when they refuse, and `forget-entity` takes
+`--confirm ENTITY` with the same name again on purpose.
 
 `--json` prints the same dict the library call answers. The output of a
 run is deterministic: the same input with the same recorded time answers

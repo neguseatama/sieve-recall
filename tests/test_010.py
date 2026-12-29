@@ -34,6 +34,7 @@ from sieve_recall import (  # noqa: E402
     DEFAULT_DB_PATH,
     DRIFT_STATES,
     ERROR_WORDS,
+    MAX_DUMP_BYTES,
     MAX_LABEL_CHARS,
     MAX_QUERY_CHARS,
     MAX_RECALL_ITEMS,
@@ -103,6 +104,10 @@ class T01_VocabularyConstants(unittest.TestCase):
                 "db_version_unsupported",
                 "not_found",
                 "out_exists",
+                "invalid_dump",
+                "dump_version_unsupported",
+                "entity_exists",
+                "confirm_mismatch",
             ),
         )
 
@@ -111,6 +116,7 @@ class T01_VocabularyConstants(unittest.TestCase):
         self.assertEqual(MAX_QUERY_CHARS, 100)
         self.assertEqual(MAX_LABEL_CHARS, 100)
         self.assertEqual(MAX_RECALL_ITEMS, 100)
+        self.assertEqual(MAX_DUMP_BYTES, 20 * 1024 * 1024)
 
     def test_user_version(self):
         self.assertEqual(USER_VERSION, 1)
@@ -121,7 +127,7 @@ class T01_VocabularyConstants(unittest.TestCase):
         )
 
     def test_module_version(self):
-        self.assertEqual(sieve_recall.__version__, "0.3.0")
+        self.assertEqual(sieve_recall.__version__, "0.4.0")
 
 
 class T02_NewDatabase(unittest.TestCase):
