@@ -101,6 +101,7 @@ class T01_VocabularyConstants(unittest.TestCase):
                 "db_unusable",
                 "db_version_unsupported",
                 "not_found",
+                "out_exists",
             ),
         )
 
