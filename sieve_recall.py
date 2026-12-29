@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sieve_recall.py — Sieve Recall 0.1.0 (the memory engine and the CLI).
+"""sieve_recall.py — Sieve Recall 0.2.0 (the memory engine and the CLI).
 
 Library and command-line tool that keep the design choices, the premises
 and the progress of AI work in one local SQLite database, so the next
@@ -65,7 +65,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 

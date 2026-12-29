@@ -92,6 +92,18 @@ jobs:
           cp tests/test_011.py "$RUNNER_TEMP/wheel-pipeline/test_011.py"
           cd "$RUNNER_TEMP/wheel-pipeline"
           "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_011.py" -v
+      - name: wheel feature check (the handoff markdown runs from the installed wheel)
+        run: |
+          mkdir "$RUNNER_TEMP/wheel-handoff"
+          cp tests/test_018.py "$RUNNER_TEMP/wheel-handoff/test_018.py"
+          cd "$RUNNER_TEMP/wheel-handoff"
+          "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_018.py" -v
+      - name: wheel feature check (the markdown export runs from the installed wheel)
+        run: |
+          mkdir "$RUNNER_TEMP/wheel-export"
+          cp tests/test_019.py "$RUNNER_TEMP/wheel-export/test_019.py"
+          cd "$RUNNER_TEMP/wheel-export"
+          "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_019.py" -v
       - name: console script check (the CLI entry runs from the installed wheel)
         run: |
           "$GITHUB_WORKSPACE/.fresh-venv/bin/sieve-recall" entities --db "$RUNNER_TEMP/cli-check.db" --json

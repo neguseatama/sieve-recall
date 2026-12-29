@@ -62,6 +62,22 @@ of the note bytes with the bytes as they are now:
 Confirm and forget (and the checkpoint status changes) are human-only
 operations.
 
+## Markdown headings
+
+The paste-ready resume markdown and the exported files carry their
+headings from the closed `RESUME_MD_HEADINGS` vocabulary:
+
+| `ja` | `en` | Meaning |
+| --- | --- | --- |
+| 到達点 | Checkpoint | the open checkpoint to continue from |
+| 確認済みの判断 | Confirmed decisions | the confirmed decisions in category order |
+| 提案中 | Proposed decisions | the decisions a person has not confirmed yet |
+| 変更検知 | Change detection | the drifted items (`modified`, `missing`, `unverified`) |
+| 置き換え済み | Superseded | the records a newer decision replaced |
+
+In the markdown answers every body field is collapsed to one line, so
+stored text never passes for a heading or a bullet.
+
 ## Error words
 
 Every refusal raises `RecallError` with one word from this list; the CLI
@@ -75,7 +91,7 @@ prints it as `error <word>` with exit code 2.
 | `invalid_actor` | the actor is not `ai` or `human` |
 | `empty_text` | a text field holds nothing after the write pipeline |
 | `too_long` | a text or label field passes its limit |
-| `path_not_allowed` | a note path is not a plain relative path inside the root (absolute form, `..`, empty element, backslash, NUL, a symbolic link element, or a missing root) |
+| `path_not_allowed` | a note path is not a plain relative path inside the root (absolute form, `..`, empty element, backslash, NUL, a symbolic link element, or a missing root); or the export folder names the database file, the folder the database sits in, a file, or a symbolic link |
 | `target_not_found` | a named target does not exist (a note file, a supersede target, a linked decision) |
 | `receipt_not_found` | the receipt folder `out_dir/<run_id>` does not exist |
 | `invalid_digest` | a receipt digest is neither empty nor 64 hexadecimal digits |
@@ -85,6 +101,7 @@ prints it as `error <word>` with exit code 2.
 | `db_unusable` | the database path cannot be opened as a SQLite database |
 | `db_version_unsupported` | the database was written by a newer version |
 | `not_found` | a record id does not exist |
+| `out_exists` | the export folder already holds content |
 
 ## Limits
 
