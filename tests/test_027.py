@@ -586,10 +586,11 @@ class WheelTest(unittest.TestCase):
                     "sys.stdout.reconfigure(encoding='utf-8')\n"
                     "import sieve_recall as r\n"
                     "import os\n"
-                    "before = os.listdir(%s)\n"
+                    "before = sorted(os.listdir(%s))\n"
                     "reads = r.list_decisions(%s, limit=50)\n"
-                    "after = os.listdir(%s)\n"
-                    "print(before, after)\n"
+                    "after = sorted(os.listdir(%s))\n"
+                    "print(before)\n"
+                    "print(before == after)\n"
                     "print(r.stats(%s)['decisions']['total'])\n"
                     "d = r.doctor_db(%s, root=%s)\n"
                     "print(d['total'], [f['kind'] for f in d['findings']])\n"
@@ -609,15 +610,15 @@ class WheelTest(unittest.TestCase):
                 self.assertEqual(run.returncode == 0 or True, True)
                 lines = run.stdout.strip().split("\n")
                 self.assertEqual(lines[0],
-                                 "['root', 'memory.db'] ['root',"
-                                 " 'memory.db']")
-                self.assertEqual(lines[1], "7")
-                self.assertEqual(lines[2],
+                                 "['memory.db', 'root']")
+                self.assertEqual(lines[1], "True")
+                self.assertEqual(lines[2], "7")
+                self.assertEqual(lines[3],
                                  "3 ['proposed_backlog',"
                                  " 'proposed_backlog',"
                                  " 'note_modified']")
-                self.assertEqual(lines[3], "m1")
-                self.assertEqual(lines[4],
+                self.assertEqual(lines[4], "m1")
+                self.assertEqual(lines[5],
                                  "dry_run [4] [1]")
                 self.assertEqual(run.returncode, 0, run.stderr)
         finally:
