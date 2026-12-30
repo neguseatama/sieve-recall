@@ -284,6 +284,7 @@ class ReadCommandTest(unittest.TestCase):
             self.assertIn(b"db_unusable", proc.stderr, argv)
             self.assertTrue(self._run_target_missing(), argv)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions only")
     def test_the_remember_creates_the_file(self):
         proc = self._run("remember", "app", "goal", "要約", "理由",
                          "--db", self.db, "--as", "human")
