@@ -1,4 +1,4 @@
-# Sieve Recall v0.4.0
+# Sieve Recall v0.5.0
 
 English | [日本語](https://github.com/neguseatama/sieve-recall/blob/main/README.ja.md)
 
@@ -18,7 +18,19 @@ Obsidian. `list` and `show` walk the whole memory across the entities,
 the whole memory into one JSON file that another machine takes back in
 with `import`, so the memory travels between the computers and comes
 back from the dump file, and `rename-entity` and `forget-entity` tidy
-the names of the projects.
+the names of the projects. `doctor` answers the memory's health
+findings in one run - the proposed backlog, the open checkpoints past
+the cap, the duplicate summaries and the drifted notes - and `prune`
+deletes the replaced decisions and the closed checkpoints that predate
+a date (a dry run by default, a human-only operation). `resume
+--history N` attaches the past checkpoints of the same entity to the
+handoff, so the next session sees where the work came from. `doctor` answers the memory's health
+findings in one run - the proposed backlog, the open checkpoints past
+the cap, the duplicate summaries and the drifted notes - and `prune`
+deletes the replaced decisions and the closed checkpoints that predate
+a date (a dry run by default, a human-only operation). `resume
+--history N` attaches the past checkpoints of the same entity to the
+handoff, so the next session sees where the work came from.
 
 1. **Decisions** — `remember` records one design decision with a category
    (`goal`, `context`, `implementation`, `caveat`, `learning`), a short

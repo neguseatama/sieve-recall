@@ -234,6 +234,7 @@ class T01_HeadingVocabulary(unittest.TestCase):
             RESUME_MD_HEADINGS["ja"],
             {
                 "checkpoint": "到達点",
+                "history": "履歴",
                 "confirmed": "確認済みの判断",
                 "proposed": "提案中",
                 "drift": "変更検知",
@@ -246,6 +247,7 @@ class T01_HeadingVocabulary(unittest.TestCase):
             RESUME_MD_HEADINGS["en"],
             {
                 "checkpoint": "Checkpoint",
+                "history": "History",
                 "confirmed": "Confirmed decisions",
                 "proposed": "Proposed decisions",
                 "drift": "Change detection",

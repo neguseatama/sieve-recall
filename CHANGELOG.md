@@ -1,3 +1,16 @@
+## [0.5.0] - 2026-12-30
+
+### Added
+
+- The read-only operations (`list`, `show`, `stats`, `audit`, `entities`, `recall`, `resume`, `checkpoints`, `doctor` and their library functions) answer the empty shape without creating the memory file or its folder, `show` answering `not_found`; a failing import leaves no file and no folder behind, because the whole dump file is inspected before the database opens.
+- `resume --history N` attaches the past checkpoints of the same entity before the chosen one, newest id first, up to 10 (`invalid_history` outside 0–10), as the `history` rows of the json answer and the `履歴` / `History` section of the markdown one; the plain call keeps the 0.4.0 bytes.
+- `doctor` answers the memory's health findings in one run — the proposed backlog per entity (the proposed decisions and checkpoints together), the open checkpoints past the cap of 5 (`DOCTOR_OPEN_MAX`), the unreplaced decisions that share the entity, category and summary, and the drifted notes when a vault root rides the call — with the exit code 1 when a finding rode.
+- `prune` deletes the replaced decisions and the closed checkpoints that predate `--before` (human-only; `--as ai` refuses with `human_only`), the dry run by default answering the counts and the ids, `--apply` deleting them and clearing the supersede pointers the deleted records left behind.
+
+### Changed
+
+- The error words `invalid_history` and `invalid_date` join the closed vocabulary.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

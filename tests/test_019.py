@@ -47,6 +47,9 @@ from sieve_recall import (  # noqa: E402
     rename_entity,
     save_checkpoint,
     set_checkpoint_status,
+    prune_db,
+    resume_session,
+    RESUME_HISTORY_MAX,
 )
 
 _SCRIPT = REPO / "sieve_recall.py"
@@ -457,6 +460,8 @@ class T05_WordReachability(FixtureCase):
                 self.db, self.bad_dump, actor="human"),
             "dump_version_unsupported": lambda: import_dump(
                 self.db, self.newer_dump, actor="human"),
+            "invalid_history": self._resume_with_a_bad_depth,
+            "invalid_date": self._prune_with_a_bad_date,
             "entity_exists": lambda: rename_entity(
                 self.db, "app", "app", actor="human"),
             "confirm_mismatch": lambda: forget_entity(
@@ -485,6 +490,12 @@ class T05_WordReachability(FixtureCase):
             actor="ai", source_client="test", now=FIXED_NOW,
         )
         confirm_decision(self.db, result["decision_id"], actor="ai")
+
+    def _resume_with_a_bad_depth(self):
+        resume_session(self.db, "app", history=RESUME_HISTORY_MAX + 1)
+
+    def _prune_with_a_bad_date(self):
+        prune_db(self.db, before="12/10", actor="human")
 
     def test_every_word_has_one_trigger(self):
         self.assertEqual(set(self.triggers), set(ERROR_WORDS))

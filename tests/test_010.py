@@ -108,6 +108,8 @@ class T01_VocabularyConstants(unittest.TestCase):
                 "dump_version_unsupported",
                 "entity_exists",
                 "confirm_mismatch",
+                "invalid_history",
+                "invalid_date",
             ),
         )
 
@@ -127,7 +129,7 @@ class T01_VocabularyConstants(unittest.TestCase):
         )
 
     def test_module_version(self):
-        self.assertEqual(sieve_recall.__version__, "0.4.0")
+        self.assertEqual(sieve_recall.__version__, "0.5.0")
 
 
 class T02_NewDatabase(unittest.TestCase):
@@ -182,9 +184,11 @@ class T02_NewDatabase(unittest.TestCase):
         self.assertNotIn("decision_ids", columns)
 
     def test_read_on_a_missing_database_creates_it(self):
+        # 0.5.0: the read answers the empty shape and creates nothing
         result = recall_decisions(self.db, "proj-1")
         self.assertEqual(result, {"total": 0, "items": []})
-        self.assertTrue(Path(self.db).exists())
+        self.assertFalse(Path(self.db).exists())
+        self.assertFalse(Path(self.db).parent.exists())
 
 
 class T03_DatabaseInsideRoot(unittest.TestCase):

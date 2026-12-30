@@ -107,6 +107,8 @@ prints it as `error <word>` with exit code 2.
 | `dump_version_unsupported` | the dump file was written by a newer version |
 | `entity_exists` | the new name of a rename already holds records |
 | `confirm_mismatch` | the `--confirm` value of a forget-entity run does not name the same entity again |
+| `invalid_history` | the history depth of a resume runs outside 0–`RESUME_HISTORY_MAX` |
+| `invalid_date` | the `--before` value of a prune is not a `YYYY-MM-DD` date |
 
 ## Limits
 
@@ -117,10 +119,13 @@ prints it as `error <word>` with exit code 2.
 | `MAX_LABEL_CHARS` | 100 | the length of one label field (source client, session label, pack template name); one line, no control characters |
 | `MAX_RECALL_ITEMS` | 100 | the largest answer size of one recall and one list |
 | `MAX_DUMP_BYTES` | 20 MiB | the largest size of one dump file that `import` reads |
+| `RESUME_HISTORY_MAX` | 10 | the largest history depth of one `resume --history` |
+| `DOCTOR_OPEN_MAX` | 5 | the open checkpoints of one entity above which the `doctor` answers an `open_checkpoints` finding |
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `LIST_ORDER` | `id_desc` | the item order of `list` (the descending id); the order never changes |
+| `DOCTOR_KINDS` | `proposed_backlog`, `open_checkpoints`, `duplicate_decision`, `note_modified`, `note_missing` | the fixed kinds and order of the `doctor` findings |
 
 | Form | Meaning |
 | --- | --- |

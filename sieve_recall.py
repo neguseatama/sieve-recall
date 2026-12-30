@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sieve_recall.py — Sieve Recall 0.4.0 (the memory engine and the CLI).
+"""sieve_recall.py — Sieve Recall 0.5.0 (the memory engine and the CLI).
 
 Library and command-line tool that keep the design choices, the premises
 and the progress of AI work in one local SQLite database, so the next
@@ -39,21 +39,35 @@ with a word from ERROR_WORDS):
 - forget_decision(...) / forget_checkpoint(...)   : human-only removal.
 - set_checkpoint_status(...)                      : human-only open/close.
 - list_checkpoints(...) / list_entities(...)      : plain listings.
+- doctor_db(...)         : read-only health check of the memory (the
+                           proposed backlog, the open checkpoints past
+                           the cap, the duplicate summaries, the
+                           drifted notes).
+- prune_db(...)          : human-only; delete the replaced decisions
+                           and the closed checkpoints that predate a
+                           date (a dry run by default).
+
+The read-only answers stay empty when the memory file does not exist -
+nothing is created (0.5.0).  A failing import leaves no database
+behind: the file (and its folder) appears only after every check of
+the dump passed.
 
 The CLI rides the same operations: `sieve-recall remember | recall |
 checkpoint | resume | confirm | forget | close | reopen | checkpoints |
-entities | export | backup | check | dump | import | rename-entity |
-forget-entity`. Exit codes: 0 = ok, 1 = notice (a write was masked,
-or a read saw `modified`, `missing` or `unverified` drift), 2 = error.
+entities | doctor | prune | export | backup | check | dump | import |
+rename-entity | forget-entity`. Exit codes: 0 = ok, 1 = notice (a
+write was masked, or a read saw `modified`, `missing` or `unverified`
+drift, or the doctor answered findings), 2 = error.
 
 Text never enters the database raw: hidden characters come off first,
 then secret-shaped strings and personal data are masked, so the database
 never holds a key, a token, an address or a phone number.
 
 The closed vocabularies (DECISION_CATEGORIES, CHECKPOINT_STATUSES,
-REVIEW_STATES, DRIFT_STATES, ACTORS, ERROR_WORDS) and the limits
-(MAX_TEXT_CHARS, MAX_QUERY_CHARS, MAX_LABEL_CHARS, MAX_RECALL_ITEMS) ride
-the module as constants. The output is deterministic, the tool runs
+REVIEW_STATES, DRIFT_STATES, ACTORS, DOCTOR_KINDS, ERROR_WORDS) and the
+limits (MAX_TEXT_CHARS, MAX_QUERY_CHARS, MAX_LABEL_CHARS,
+MAX_RECALL_ITEMS, RESUME_HISTORY_MAX, DOCTOR_OPEN_MAX) ride the module
+as constants. The output is deterministic, the tool runs
 offline, and the only runtime dependency is sieve-redact (>= 0.14.0).
 """
 
@@ -72,7 +86,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -104,6 +118,8 @@ ERROR_WORDS = (
     "dump_version_unsupported",
     "entity_exists",
     "confirm_mismatch",
+    "invalid_history",
+    "invalid_date",
 )
 
 MAX_TEXT_CHARS = 400
@@ -111,6 +127,19 @@ MAX_QUERY_CHARS = 100
 MAX_LABEL_CHARS = 100
 MAX_RECALL_ITEMS = 100
 MAX_DUMP_BYTES = 20 * 1024 * 1024
+
+# 0.5.0: the resume's history depth cap and the doctor's own limits.
+# The doctor kinds carry the fixed report order; the note kinds ride
+# only when a vault root rides the call.
+RESUME_HISTORY_MAX = 10
+DOCTOR_OPEN_MAX = 5
+DOCTOR_KINDS = (
+    "proposed_backlog",
+    "open_checkpoints",
+    "duplicate_decision",
+    "note_modified",
+    "note_missing",
+)
 
 # The shape of a dump file: the format word and the version that
 # `import` accepts.
@@ -140,6 +169,7 @@ RESUME_NOTICE = (
 RESUME_MD_HEADINGS = {
     "ja": {
         "checkpoint": "到達点",
+        "history": "履歴",
         "confirmed": "確認済みの判断",
         "proposed": "提案中",
         "drift": "変更検知",
@@ -147,6 +177,7 @@ RESUME_MD_HEADINGS = {
     },
     "en": {
         "checkpoint": "Checkpoint",
+        "history": "History",
         "confirmed": "Confirmed decisions",
         "proposed": "Proposed decisions",
         "drift": "Change detection",
@@ -506,6 +537,22 @@ def _drift_status(root, recorded_root_id, rel_path, recorded_sha):
 # database
 
 
+def _memory_missing(db):
+    """Whether the memory file is absent (0.5.0): the read-only answers
+    stay empty instead of creating it.  A path that exists (a folder in
+    place of the file, for one) is not absent - the usual connect path
+    names its own word (`db_unusable`, `db_inside_root`)."""
+    return not Path(db).expanduser().exists()
+
+
+def _check_read_path(db, root=None):
+    """The 0.4.0 refusals the read-only answers keep: a database inside
+    the vault root - or the root itself - answers `db_inside_root`
+    before the empty answer rides."""
+    if root is not None and _is_inside_root(Path(db).expanduser(), root):
+        raise RecallError("db_inside_root")
+
+
 def _connect(db, root=None):
     path = Path(db).expanduser()
     if root is not None and _is_inside_root(path, root):
@@ -673,6 +720,9 @@ def recall_decisions(
     limit = min(int(limit), MAX_RECALL_ITEMS)
     if limit < 0:
         limit = 0
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        return {"total": 0, "items": []}
     where = ["entity = ?"]
     params = [entity]
     if category is not None:
@@ -784,6 +834,9 @@ def list_decisions(
     offset = int(offset)
     if offset < 0:
         offset = 0
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        return {"total": 0, "items": []}
     where = []
     params = []
     if entity is not None:
@@ -948,6 +1001,9 @@ def _decision_chain(conn, decision_id):
 
 def get_decision(db, decision_id, *, root=None):
     """One decision with its replacement line and its checkpoints."""
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        raise RecallError("not_found")
     conn = _connect(db, root)
     try:
         item = _decision_item(conn, decision_id, root)
@@ -969,6 +1025,9 @@ def get_decision(db, decision_id, *, root=None):
 
 def get_checkpoint(db, checkpoint_id, *, root=None):
     """One checkpoint with its decision ids and its prompt-note drift."""
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        raise RecallError("not_found")
     conn = _connect(db, root)
     try:
         row = conn.execute(
@@ -1113,9 +1172,31 @@ def save_checkpoint(
     }
 
 
-def resume_session(db, entity, session_label=None, *, root=None):
-    """Answer the checkpoint to continue from, with its active decisions."""
+def resume_session(db, entity, session_label=None, *, root=None,
+                   history=0):
+    """Answer the checkpoint to continue from, with its active decisions.
+
+    0.5.0: `history` rides the past checkpoints of the same entity
+    before the chosen one, newest id first, at most
+    `RESUME_HISTORY_MAX` rows - each row carries the id, the session
+    label, the status and the two fields.  The plain call (history 0,
+    the default) answers the 0.4.0 shape byte for byte; a depth
+    outside 0..RESUME_HISTORY_MAX answers `invalid_history`."""
     _check_entity(entity)
+    try:
+        history = int(history)
+    except (TypeError, ValueError):
+        raise RecallError("invalid_history") from None
+    if history < 0 or history > RESUME_HISTORY_MAX:
+        raise RecallError("invalid_history")
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        return {
+            "status": "empty",
+            "checkpoint": None,
+            "active_decisions": [],
+            "notice": RESUME_NOTICE,
+        }
     conn = _connect(db, root)
     try:
         if session_label is None:
@@ -1206,14 +1287,39 @@ def resume_session(db, entity, session_label=None, *, root=None):
                         "superseded_by": None,
                     }
                 )
+        if history > 0 and checkpoint is not None:
+            history_items = []
+            for row_id, row_label, row_status, row_state, row_action in \
+                    conn.execute(
+                        "SELECT id, session_label, status, current_state,"
+                        " next_action FROM checkpoints"
+                        " WHERE entity = ? AND id < ?"
+                        " ORDER BY id DESC LIMIT ?",
+                        (entity, checkpoint["id"], history),
+                    ):
+                history_items.append(
+                    {
+                        "id": row_id,
+                        "session_label": row_label,
+                        "status": row_status,
+                        "current_state": row_state,
+                        "next_action": row_action,
+                    }
+                )
+            history_answer = history_items
+        else:
+            history_answer = None
     finally:
         conn.close()
-    return {
+    answer = {
         "status": "found" if checkpoint is not None else "empty",
         "checkpoint": checkpoint,
         "active_decisions": active,
         "notice": RESUME_NOTICE,
     }
+    if history_answer is not None:
+        answer["history"] = history_answer
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -1292,6 +1398,18 @@ def render_resume_md(result, lang):
             f"- {'次' if lang == 'ja' else 'next'}:"
             f" {_md_one_line(checkpoint['next_action'])}"
         )
+    history_items = list(result.get("history") or [])
+    if checkpoint is not None and history_items:
+        lines.append("")
+        lines.append(f"## {words['history']}")
+        lines.append("")
+        for item in history_items:
+            lines.append(
+                f"- {_md_one_line(item['session_label'])}:"
+                f" {_md_one_line(item['current_state'])}"
+                f" / {'次' if lang == 'ja' else 'next'}:"
+                f" {_md_one_line(item['next_action'])}"
+            )
     confirmed = [item for item in active if item.get("review") == "confirmed"]
     proposed = [item for item in active if item.get("review") == "proposed"]
     drifted = [
@@ -1534,6 +1652,8 @@ def list_checkpoints(db, entity=None, status=None, *, offset=0):
     if status is not None:
         where.append("status = ?")
         params.append(status)
+    if _memory_missing(db):
+        return {"checkpoints": []}
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     conn = _connect(db)
     try:
@@ -1563,6 +1683,8 @@ def list_checkpoints(db, entity=None, status=None, *, offset=0):
 
 def list_entities(db):
     """List the entities with their record counts only."""
+    if _memory_missing(db):
+        return {"entities": []}
     conn = _connect(db)
     try:
         decisions = dict(
@@ -1595,6 +1717,13 @@ def audit_drift(db, *, root=None):
     with a root other than the recorded one, a linked record answers
     `unverified`.
     """
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        return {
+            "counts": {state: 0 for state in DRIFT_STATES},
+            "records": 0,
+            "items": [],
+        }
     conn = _connect(db, root)
     try:
         rows = []
@@ -1640,6 +1769,18 @@ def audit_drift(db, *, root=None):
 def stats(db):
     """Count the records: decisions by review and category, checkpoints
     by status, and the number of the entities."""
+    if _memory_missing(db):
+        return {
+            "decisions": {"total": 0,
+                          "review": {state: 0
+                                     for state in REVIEW_STATES},
+                          "category": {name: 0
+                                       for name in DECISION_CATEGORIES}},
+            "checkpoints": {"total": 0,
+                            "status": {name: 0
+                                       for name in CHECKPOINT_STATUSES}},
+            "entities": 0,
+        }
     conn = _connect(db)
     try:
         decision_total = conn.execute(
@@ -1679,6 +1820,199 @@ def stats(db):
         "checkpoints": {"total": checkpoint_total, "status": status},
         "entities": entities,
     }
+
+
+# ---------------------------------------------------------------------------
+# 0.5.0: the doctor (the read-only health check) and the prune (the
+# human-only tidy-up)
+
+
+def doctor_db(db, *, root=None):
+    """Answer the memory's health findings (read-only; 0.5.0).
+
+    The findings ride the fixed kinds of `DOCTOR_KINDS` in that order,
+    one entity (or one record) per finding:
+
+    - `proposed_backlog`: an entity whose proposed decisions and
+      proposed checkpoints together count one or more (the count);
+    - `open_checkpoints`: an entity whose open checkpoints count
+      above `DOCTOR_OPEN_MAX` (the count);
+    - `duplicate_decision`: two or more unreplaced decisions of one
+      entity and category that carry the same summary (the ids);
+    - `note_modified` / `note_missing`: the records the drift walk
+      answers modified or missing (the record kind and the id).  The
+      two ride only when a vault root rides the call.
+
+    The findings sort by kind, then entity name, then id.  `total`
+    counts the findings.  A memory file that does not exist answers
+    the empty shape and is never created."""
+    _check_read_path(db, root)
+    if _memory_missing(db):
+        return {"findings": [], "total": 0}
+    conn = _connect_readonly(db)
+    try:
+        findings = []
+        # the proposed backlog: the proposed decisions plus the
+        # proposed checkpoints, per entity
+        backlog = {}
+        for entity, count in conn.execute(
+            "SELECT entity, COUNT(*) FROM decisions"
+            " WHERE review = 'proposed' GROUP BY entity"
+        ):
+            backlog[entity] = backlog.get(entity, 0) + count
+        for entity, count in conn.execute(
+            "SELECT entity, COUNT(*) FROM checkpoints"
+            " WHERE review = 'proposed' GROUP BY entity"
+        ):
+            backlog[entity] = backlog.get(entity, 0) + count
+        for entity in sorted(backlog):
+            if backlog[entity] > 0:
+                findings.append(
+                    {"kind": "proposed_backlog", "entity": entity,
+                     "count": backlog[entity]}
+                )
+        # the open checkpoints past the cap, per entity
+        open_counts = dict(
+            conn.execute(
+                "SELECT entity, COUNT(*) FROM checkpoints"
+                " WHERE status = 'open' GROUP BY entity"
+            )
+        )
+        for entity in sorted(open_counts):
+            if open_counts[entity] > DOCTOR_OPEN_MAX:
+                findings.append(
+                    {"kind": "open_checkpoints", "entity": entity,
+                     "count": open_counts[entity]}
+                )
+        # the duplicate summaries among the unreplaced decisions
+        for row in conn.execute(
+            "SELECT entity, category, summary, COUNT(*),"
+            " GROUP_CONCAT(id) FROM decisions"
+            " WHERE id NOT IN (SELECT supersedes_id FROM decisions"
+            " WHERE supersedes_id IS NOT NULL)"
+            " GROUP BY entity, category, summary HAVING COUNT(*) > 1"
+        ):
+            entity, category, _summary, count, id_text = row
+            findings.append(
+                {"kind": "duplicate_decision", "entity": entity,
+                 "ids": sorted(int(part) for part in id_text.split(","))}
+            )
+        # the drifted notes (modified and missing), only with a root
+        if root is not None:
+            drift = audit_drift(db, root=root)
+            for item in drift["items"]:
+                if item["drift_status"] in ("modified", "missing"):
+                    findings.append(
+                        {"kind": "note_" + item["drift_status"],
+                         "record": item["kind"], "id": item["id"],
+                         "entity": item["entity"]}
+                    )
+    finally:
+        conn.close()
+    kind_rank = {kind: rank for rank, kind in enumerate(DOCTOR_KINDS)}
+    findings.sort(
+        key=lambda f: (
+            kind_rank[f["kind"]],
+            f.get("entity", ""),
+            f.get("id", 0),
+        )
+    )
+    return {"findings": findings, "total": len(findings)}
+
+
+def _prune_date(before):
+    """The `before` text as the `YYYY-MM-DD` date, or the
+    `invalid_date` error."""
+    if not isinstance(before, str):
+        raise RecallError("invalid_date")
+    try:
+        datetime.strptime(before, "%Y-%m-%d")
+    except ValueError:
+        raise RecallError("invalid_date") from None
+    return before
+
+
+def prune_db(db, *, before, actor, apply=False):
+    """Delete the replaced decisions and the closed checkpoints that
+    predate `before` (human-only; 0.5.0).
+
+    A decision rides the cut only when a successor points at it (the
+    `superseded_by` form); a checkpoint rides only when it is closed.
+    A `proposed` record, an open checkpoint and an unreplaced decision
+    stay whatever their date is.  The dry run (the default) changes
+    nothing and carries the counts and the ids; `apply=True` deletes
+    the records, clears the `supersedes_id` of the survivors that
+    pointed at a deleted decision and drops the checkpoint rows of the
+    deleted decisions.  Everything answers at once or nothing changes.
+    A memory file that does not exist answers `db_unusable` and is
+    never created."""
+    _require_human(actor)
+    date_text = _prune_date(before)
+    cutoff = date_text + "T00:00:00Z"
+    conn = _connect_readonly(db)
+    try:
+        decision_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM decisions WHERE created_at < ?"
+                " AND id IN (SELECT supersedes_id FROM decisions"
+                " WHERE supersedes_id IS NOT NULL)"
+                " ORDER BY id",
+                (cutoff,),
+            )
+        ]
+        checkpoint_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM checkpoints WHERE created_at < ?"
+                " AND status = 'closed' ORDER BY id",
+                (cutoff,),
+            )
+        ]
+    finally:
+        conn.close()
+    status = "pruned" if apply else "dry_run"
+    answer = {
+        "status": status,
+        "decisions": {"count": len(decision_ids), "ids": decision_ids},
+        "checkpoints": {"count": len(checkpoint_ids),
+                        "ids": checkpoint_ids},
+    }
+    if not apply or (not decision_ids and not checkpoint_ids):
+        return answer
+    conn = _connect(db)
+    try:
+        with conn:
+            placeholders = ",".join("?" * len(decision_ids))
+            if decision_ids:
+                conn.execute(
+                    "UPDATE decisions SET supersedes_id = NULL"
+                    f" WHERE supersedes_id IN ({placeholders})",
+                    decision_ids,
+                )
+                conn.execute(
+                    f"DELETE FROM checkpoint_decisions"
+                    f" WHERE decision_id IN ({placeholders})",
+                    decision_ids,
+                )
+                conn.execute(
+                    f"DELETE FROM decisions WHERE id IN ({placeholders})",
+                    decision_ids,
+                )
+            placeholders = ",".join("?" * len(checkpoint_ids))
+            if checkpoint_ids:
+                conn.execute(
+                    f"DELETE FROM checkpoint_decisions"
+                    f" WHERE checkpoint_id IN ({placeholders})",
+                    checkpoint_ids,
+                )
+                conn.execute(
+                    f"DELETE FROM checkpoints WHERE id IN ({placeholders})",
+                    checkpoint_ids,
+                )
+    finally:
+        conn.close()
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -2206,6 +2540,106 @@ def _import_supersedes(entry, entity, id_map, taken_targets):
     return new_id
 
 
+def _import_inspect_payload(payload, keep_review):
+    """Inspect every record of a decoded dump without a database
+    (0.5.0): the same record-level checks the staging walk runs, so a
+    failing import never opens (and never creates) the database.
+
+    The supersedes pointers and the checkpoint links answer
+    `invalid_dump` when they leave the file's own records; the stored
+    side (the taken targets, the existing keys) stays the staging
+    walk's part."""
+    raw_decisions = payload["decisions"]
+    raw_checkpoints = payload["checkpoints"]
+    id_map = {}
+    taken_in_file = set()
+    linked_ids = set()
+    for entry in raw_decisions:
+        if not isinstance(entry, dict):
+            raise RecallError("invalid_dump")
+        raw_id = _import_id(entry, "id")
+        if raw_id in id_map or raw_id <= 0:
+            raise RecallError("invalid_dump")
+        entity = entry.get("entity")
+        if not isinstance(entity, str) or not _ENTITY_RE.fullmatch(entity):
+            raise RecallError("invalid_dump")
+        category = entry.get("category")
+        if category not in DECISION_CATEGORIES:
+            raise RecallError("invalid_category")
+        _prepare_text(_import_required_text(entry, "summary"))
+        _prepare_text(_import_required_text(entry, "reason"))
+        _check_label(
+            _import_required_text(entry, "source_client"), required=True
+        )
+        if keep_review:
+            review = entry.get("review")
+            if review not in REVIEW_STATES:
+                raise RecallError("invalid_review")
+        created_at = _import_created_at(entry)
+        _import_optional_text(entry, "root_id")
+        _import_optional_text(entry, "note_rel_path")
+        _import_optional_text(entry, "note_sha256")
+        _import_optional_text(entry, "receipt_run_id")
+        _check_digest(_import_optional_text(entry, "receipt_digest"))
+        # the supersedes pointer: an earlier record of the same file,
+        # of the same entity, not taken twice
+        raw = entry.get("supersedes_id")
+        if raw is not None:
+            if not isinstance(raw, int) or isinstance(raw, bool):
+                raise RecallError("invalid_dump")
+            if raw not in id_map:
+                raise RecallError("invalid_dump")
+            if id_map[raw] != entity:
+                raise RecallError("invalid_dump")
+            if raw in taken_in_file:
+                raise RecallError("invalid_dump")
+            taken_in_file.add(raw)
+        id_map[raw_id] = entity
+    for entry in raw_checkpoints:
+        if not isinstance(entry, dict):
+            raise RecallError("invalid_dump")
+        entity = entry.get("entity")
+        if not isinstance(entity, str) or not _ENTITY_RE.fullmatch(entity):
+            raise RecallError("invalid_dump")
+        _check_label(
+            _import_required_text(entry, "session_label"), required=True
+        )
+        status = entry.get("status")
+        if status not in CHECKPOINT_STATUSES:
+            raise RecallError("invalid_status")
+        _prepare_text(_import_required_text(entry, "current_state"))
+        _prepare_text(_import_required_text(entry, "next_action"))
+        _check_label(
+            _import_required_text(entry, "source_client"), required=True
+        )
+        _check_label(
+            _import_optional_text(entry, "pack_template_name"),
+            required=False,
+        )
+        if keep_review:
+            review = entry.get("review")
+            if review not in REVIEW_STATES:
+                raise RecallError("invalid_review")
+        _import_created_at(entry)
+        _import_optional_text(entry, "root_id")
+        _import_optional_text(entry, "prompt_note_path")
+        _import_optional_text(entry, "prompt_note_sha256")
+        _import_optional_text(entry, "receipt_run_id")
+        _check_digest(_import_optional_text(entry, "receipt_digest"))
+        raw_links = entry.get("decision_ids")
+        if raw_links is None:
+            raw_links = []
+        if not isinstance(raw_links, list):
+            raise RecallError("invalid_dump")
+        for raw_link in raw_links:
+            if not isinstance(raw_link, int) or isinstance(raw_link, bool):
+                raise RecallError("invalid_dump")
+            if raw_link not in id_map:
+                raise RecallError("invalid_dump")
+            linked_ids.add(raw_link)
+    return len(raw_decisions), len(raw_checkpoints), linked_ids
+
+
 def import_dump(db, in_file, *, actor="ai", keep_review=False):
     """Human-only: take every record of one dump file into the database.
 
@@ -2219,8 +2653,11 @@ def import_dump(db, in_file, *, actor="ai", keep_review=False):
     of the database, and the supersedes pointers and the checkpoint
     links follow the new ids. The file is inspected before anything is
     written: a malformed dump answers `invalid_dump`, a dump of a newer
-    version answers `dump_version_unsupported`.
-    """
+    version answers `dump_version_unsupported`.  0.5.0: the whole file
+    is inspected before the database opens - a failing import leaves
+    no file and no folder behind (the stored side of the checks, the
+    taken targets and the existing keys, keeps its place in the
+    staging walk)."""
     _require_human(actor)
     if keep_review not in (False, True):
         raise TypeError("keep_review must be a bool")
@@ -2252,6 +2689,7 @@ def import_dump(db, in_file, *, actor="ai", keep_review=False):
         raw_checkpoints, list
     ):
         raise RecallError("invalid_dump")
+    _import_inspect_payload(payload, keep_review)
 
     conn = _connect(db)
     try:
@@ -2722,9 +3160,17 @@ def build_argparser():
                           help="answer the checkpoint to continue from")
     sub.add_argument("entity")
     sub.add_argument("session_label", nargs="?", default=None)
+    sub.add_argument("--history", type=int, default=0, metavar="N",
+                     help="attach the past checkpoints of the entity"
+                          " (0 to %d; default 0)" % RESUME_HISTORY_MAX)
     sub.add_argument("--format", choices=("json", "md"), default="json",
                      help="answer format: json keeps the classic answer"
                           " (default), md writes the paste-ready markdown")
+
+    sub = subs.add_parser("doctor", parents=[common],
+                          help="answer the memory's health findings"
+                               " (read-only)")
+
 
     sub = subs.add_parser("confirm", parents=[common],
                           help="confirm decisions and checkpoints (human)")
@@ -2748,6 +3194,13 @@ def build_argparser():
                           help="list the checkpoints")
     sub.add_argument("entity", nargs="?", default=None)
     sub.add_argument("--status", default=None)
+
+    sub = subs.add_parser("prune", parents=[common],
+                          help="delete the replaced decisions and the"
+                               " closed checkpoints that predate a date"
+                               " (human)")
+    sub.add_argument("--before", required=True, metavar="YYYY-MM-DD")
+    sub.add_argument("--apply", action="store_true")
 
     sub = subs.add_parser("audit", parents=[common],
                           help="count every record by its drift word")
@@ -2954,7 +3407,13 @@ def _run_command(args):
         )
         notice = result["redaction_count"] > 0
     elif args.command == "resume":
-        result = resume_session(db, args.entity, args.session_label, root=args.root)
+        result = resume_session(
+            db,
+            args.entity,
+            args.session_label,
+            root=args.root,
+            history=args.history,
+        )
         checkpoint = result["checkpoint"]
         notice = (
             checkpoint is not None
@@ -3005,6 +3464,16 @@ def _run_command(args):
         result = stats(db)
     elif args.command == "entities":
         result = list_entities(db)
+    elif args.command == "doctor":
+        result = doctor_db(db, root=args.root)
+        notice = result["findings"] != []
+    elif args.command == "prune":
+        result = prune_db(
+            db,
+            before=args.before,
+            actor=args.actor,
+            apply=bool(args.apply),
+        )
     elif args.command == "export":
         result = export_markdown(
             db,
@@ -3227,6 +3696,82 @@ def _human_text(command, result, lang):
                 f"#{item['id']} {item['entity']}/{item['session_label']}"
                 f" {item['status']} {item['review']}\n"
             )
+        return "".join(lines)
+    if command == "doctor":
+        kind_words = {
+            "ja": {
+                "proposed_backlog": "承認待ち",
+                "open_checkpoints": "開いたチェックポイント",
+                "duplicate_decision": "要約の重複",
+                "note_modified": "ノートが書き換わった",
+                "note_missing": "ノートが見つからない",
+            },
+            "en": {
+                "proposed_backlog": "proposed backlog",
+                "open_checkpoints": "open checkpoints",
+                "duplicate_decision": "duplicate summary",
+                "note_modified": "note modified",
+                "note_missing": "note missing",
+            },
+        }
+        lines = []
+        if ja:
+            lines.append(f"所見 {result['total']} 件\n")
+        else:
+            lines.append(f"findings {result['total']}\n")
+        for finding in result["findings"]:
+            kind = kind_words["ja" if ja else "en"][finding["kind"]]
+            if "count" in finding:
+                lines.append(
+                    f"- {kind} {finding['entity']}:"
+                    f" {finding['count']}\n"
+                )
+            elif "ids" in finding:
+                ids = " ".join(f"#{item_id}"
+                               for item_id in finding["ids"])
+                lines.append(
+                    f"- {kind} {finding['entity']}: {ids}\n"
+                )
+            else:
+                lines.append(
+                    f"- {kind} #{finding['id']}"
+                    f" {finding['record']} {finding['entity']}\n"
+                )
+        return "".join(lines)
+    if command == "prune":
+        if ja:
+            head = {
+                "dry_run": "試走（変更はありません）",
+                "pruned": "整理しました",
+            }[result["status"]]
+            lines = [f"{head}\n"]
+            for part, name in (("decisions", "判断"),
+                               ("checkpoints", "チェックポイント")):
+                lines.append(
+                    f"{name} {result[part]['count']} 件"
+                    f"（ids: "
+                    + (" ".join(f"#{item_id}" for item_id
+                                in result[part]["ids"])
+                       or "なし")
+                    + "）\n"
+                )
+        else:
+            head = {
+                "dry_run": "dry run (nothing changed)",
+                "pruned": "pruned",
+            }[result["status"]]
+            lines = [f"{head}\n"]
+            for part, name in (("decisions", "decisions"),
+                               ("checkpoints", "checkpoints")):
+                lines.append(
+                    f"{name} {result[part]['count']}"
+                    + (" (ids: "
+                       + (" ".join(f"#{item_id}" for item_id
+                                   in result[part]["ids"])
+                          or "none")
+                       + ")" if result[part]["ids"] else "")
+                    + "\n"
+                )
         return "".join(lines)
     if command == "export":
         files = result["files"]
