@@ -1,4 +1,4 @@
-# Sieve Recall v0.5.0
+# Sieve Recall v0.6.0
 
 [English](https://github.com/neguseatama/sieve-recall/blob/main/README.md) | 日本語
 
@@ -23,7 +23,10 @@ AI の仕事の設計判断・前提・到達点を、ローカルの 1 つの S
 済みの判断と閉じたチェックポイントを消します（既定は試走、人だけの
 操作です）。`resume --history N` は同じエンティティの過去の
 チェックポイントを引き継ぎに付けるので、次のセッションは作業がどこから
-来たかを見られます。
+来たかを見られます。`diagram` は 1 つのエンティティの記録を Mermaid の
+テキストに整えます。置き換えの連なりとチェックポイントの結びつきは
+流れ図に、同じ記録は日付ごとの年表になります。ノートアプリがそのまま
+描けます。
 
 1. **判断** — `remember` が設計判断を 1 件記録します。区分（`goal`・`context`・`implementation`・`caveat`・`learning`）と短い要約と理由を持ち、1 つの判断は古い判断 1 つを上書きでき、`recall` は後継のない新しい判断から順に返します。
 2. **人の確認** — AI クライアントが書いた判断は、人が確認するまで `proposed` のままです。`confirm`・`forget` とチェックポイントの状態の変更は、人だけの操作です。
@@ -113,6 +116,30 @@ $ sieve-recall forget-entity proj-2 --confirm proj-2 --db ./memory.db --lang ja
 セッション（または次の AI クライアント）はその答えから始めます。
 `--format md` を付けると答えは Markdown になり、新しいセッションの冒頭に
 そのまま貼れます。書き出したフォルダはノートアプリでそのまま開けます。
+
+## 記録を図にして Notes で描く
+
+`diagram` は 1 つのエンティティの判断とチェックポイントを Mermaid の
+テキストとして返します。`--kind flow` は判断ごとの節（確認済みは四角、
+proposed は丸角）とチェックポイントごとのスタジアム形の節を並べ、
+置き換えを実線の矢印で、チェックポイントとの結びつきを点線の矢印で
+結びます。`--kind timeline` は同じラベルを日付ごとに並べます。読み取り
+だけの操作で、ラベルは保存された本文の 1 行目から作り、Mermaid が構造
+として読む文字は空白に置き換わります。出力をノートに `mermaid` のコード
+フェンスで囲んで貼れば、ノートアプリが描画します。Notes はそのまま
+描けます。
+
+```console
+$ sieve-recall diagram app --kind flow --db ./memory.db
+flowchart TD
+    d1["#1 goal 目的を決めた"]
+    d2["#2 implementation 古い方針"]
+    d3["#3 implementation 新しい方針"]
+    d4("#4 caveat 注意 引用 括弧")
+    c1(["checkpoint #1 m1"])
+    d2 --> d3
+    d3 -.-> c1
+```
 
 ## データの置き場所
 

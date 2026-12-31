@@ -78,6 +78,24 @@ headings from the closed `RESUME_MD_HEADINGS` vocabulary:
 In the markdown answers every body field is collapsed to one line, so
 stored text never passes for a heading or a bullet.
 
+## Diagram
+
+`diagram` answers one entity's records as Mermaid text. The kind picks
+the shape:
+
+| Kind | Meaning |
+| --- | --- |
+| `flow` | `flowchart TD`: one node per decision (a rectangle when confirmed, a rounded box when `proposed`), one stadium per checkpoint, the replacement lines as solid arrows old to new, and the checkpoint links as dotted arrows |
+| `timeline` | the same labels under their `created_at` dates, the date ascending, inside a date the creation time with the decisions before the checkpoints |
+
+The labels carry `#ID category summary` for a decision and
+`checkpoint #ID session` for a checkpoint. The label tail rides the
+first line of the stored text; the characters Mermaid reads as
+structure (`"`, `[`, `]`, `(`, `)`, `{`, `}`, `<`, `>`, `|`, `:`) and
+the control characters ride as spaces, the whitespace runs collapse to
+one space, and a tail past `DIAGRAM_LABEL_CHARS` answers its first 24
+characters plus one ellipsis. An empty tail carries no summary.
+
 ## Error words
 
 Every refusal raises `RecallError` with one word from this list; the CLI
@@ -107,7 +125,7 @@ prints it as `error <word>` with exit code 2.
 | `dump_version_unsupported` | the dump file was written by a newer version |
 | `entity_exists` | the new name of a rename already holds records |
 | `confirm_mismatch` | the `--confirm` value of a forget-entity run does not name the same entity again |
-| `invalid_history` | the history depth of a resume runs outside 0–`RESUME_HISTORY_MAX` |
+| `invalid_history` | the history depth of a resume runs outside 0–`RESUME_HISTORY_MAX`, or the `--limit` value of a diagram runs outside 1–100 |
 | `invalid_date` | the `--before` value of a prune is not a `YYYY-MM-DD` date |
 
 ## Limits
@@ -121,6 +139,9 @@ prints it as `error <word>` with exit code 2.
 | `MAX_DUMP_BYTES` | 20 MiB | the largest size of one dump file that `import` reads |
 | `RESUME_HISTORY_MAX` | 10 | the largest history depth of one `resume --history` |
 | `DOCTOR_OPEN_MAX` | 5 | the open checkpoints of one entity above which the `doctor` answers an `open_checkpoints` finding |
+| `DIAGRAM_DEFAULT_LIMIT` | 40 | the records each side of one diagram takes when `--limit` does not name a value |
+| `DIAGRAM_LIMIT_MAX` | 100 | the largest `--limit` of one diagram |
+| `DIAGRAM_LABEL_CHARS` | 24 | the label tail of one diagram node past which one ellipsis rides |
 
 | Constant | Value | Meaning |
 | --- | --- | --- |

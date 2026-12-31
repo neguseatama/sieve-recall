@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sieve_recall.py — Sieve Recall 0.5.0 (the memory engine and the CLI).
+"""sieve_recall.py — Sieve Recall 0.6.0 (the memory engine and the CLI).
 
 Library and command-line tool that keep the design choices, the premises
 and the progress of AI work in one local SQLite database, so the next
@@ -46,6 +46,12 @@ with a word from ERROR_WORDS):
 - prune_db(...)          : human-only; delete the replaced decisions
                            and the closed checkpoints that predate a
                            date (a dry run by default).
+- render_diagram_text(...) : answer one entity's decisions and
+                           checkpoints as Mermaid text (a flow of the
+                           replacement lines with their checkpoints, or
+                           a timeline by date; read-only). A memory
+                           file that does not exist answers
+                           `db_unusable` and is never created.
 
 The read-only answers stay empty when the memory file does not exist -
 nothing is created (0.5.0).  A failing import leaves no database
@@ -54,8 +60,8 @@ the dump passed.
 
 The CLI rides the same operations: `sieve-recall remember | recall |
 checkpoint | resume | confirm | forget | close | reopen | checkpoints |
-entities | doctor | prune | export | backup | check | dump | import |
-rename-entity | forget-entity`. Exit codes: 0 = ok, 1 = notice (a
+entities | doctor | prune | diagram | export | backup | check | dump |
+import | rename-entity | forget-entity`. Exit codes: 0 = ok, 1 = notice (a
 write was masked, or a read saw `modified`, `missing` or `unverified`
 drift, or the doctor answered findings), 2 = error.
 
@@ -86,7 +92,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -140,6 +146,14 @@ DOCTOR_KINDS = (
     "note_modified",
     "note_missing",
 )
+
+# 0.6.0: the diagram shapes and their own limits. The kinds carry the
+# two fixed shapes; the label cap counts code points and rides one
+# ellipsis when the cleaned tail runs over.
+DIAGRAM_KINDS = ("flow", "timeline")
+DIAGRAM_DEFAULT_LIMIT = 40
+DIAGRAM_LIMIT_MAX = 100
+DIAGRAM_LABEL_CHARS = 24
 
 # The shape of a dump file: the format word and the version that
 # `import` accepts.
@@ -2016,6 +2030,193 @@ def prune_db(db, *, before, actor, apply=False):
 
 
 # ---------------------------------------------------------------------------
+# 0.6.0: the diagram (the read-only Mermaid text of one entity)
+
+
+_DIAGRAM_LABEL_RE = re.compile(r'["\[\](){}<>|:\x00-\x1f\x7f\u2028\u2029]')
+
+
+def _diagram_label(text):
+    """One stored field as the label tail of a diagram node.
+
+    The first line only; the characters Mermaid reads as structure
+    (quotes, brackets, braces, angle brackets, pipes, colons) and the
+    control characters ride as spaces, the whitespace runs collapse to
+    one space, and a tail past `DIAGRAM_LABEL_CHARS` answers its first
+    24 characters plus one ellipsis. An empty tail carries no summary.
+    """
+    first_line = text.split("\n", 1)[0]
+    cleaned = _DIAGRAM_LABEL_RE.sub(" ", first_line)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > DIAGRAM_LABEL_CHARS:
+        cleaned = cleaned[:DIAGRAM_LABEL_CHARS] + "…"
+    return cleaned
+
+
+def render_diagram_text(db, entity, kind, *, confirmed_only=False,
+                        limit=DIAGRAM_DEFAULT_LIMIT, root=None):
+    """Answer one entity's records as Mermaid text (read-only; 0.6.0).
+
+    `kind` picks the shape: `flow` answers `flowchart TD` with one node
+    per decision - a rectangle when confirmed, a rounded box when
+    `proposed` - and one stadium per checkpoint, the replacement lines
+    as solid arrows and the checkpoint links as dotted ones; `timeline`
+    answers the same labels under their `created_at` dates, the date
+    ascending and inside a date the creation time, the decisions before
+    the checkpoints and the id. Only records that ride the answer carry
+    their edges. The answer dict carries the counts (`decisions`,
+    `checkpoints`, then `edges` for a flow or `dates` for a timeline),
+    the `truncated` flag and the `text` with one trailing newline.
+
+    An entity whose filtered records are empty answers `not_found`, a
+    limit outside 1 to `DIAGRAM_LIMIT_MAX` answers `invalid_history`,
+    and a memory file that does not exist answers `db_unusable`. The
+    database rides the read-only connection: it is never written, and
+    no file or folder is created.
+    """
+    if kind not in DIAGRAM_KINDS:
+        raise ValueError("kind must be one of: " + ", ".join(DIAGRAM_KINDS))
+    _check_entity(entity)
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise RecallError("invalid_history") from None
+    if limit < 1 or limit > DIAGRAM_LIMIT_MAX:
+        raise RecallError("invalid_history")
+    _check_read_path(db, root)
+    conn = _connect_readonly(db)
+    try:
+        try:
+            decision_rows = conn.execute(
+                "SELECT id, category, summary, review, supersedes_id,"
+                " created_at FROM decisions WHERE entity = ? ORDER BY id",
+                (entity,),
+            ).fetchall()
+            checkpoint_rows = conn.execute(
+                "SELECT id, session_label, review, created_at"
+                " FROM checkpoints WHERE entity = ? ORDER BY id",
+                (entity,),
+            ).fetchall()
+            link_rows = conn.execute(
+                "SELECT link.checkpoint_id, link.decision_id"
+                " FROM checkpoint_decisions AS link"
+                " JOIN checkpoints AS holder"
+                " ON holder.id = link.checkpoint_id"
+                " WHERE holder.entity = ?"
+                " ORDER BY link.checkpoint_id, link.decision_id",
+                (entity,),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+
+    all_decisions = [
+        row for row in decision_rows
+        if not confirmed_only or row[3] == "confirmed"
+    ]
+    all_checkpoints = [
+        row for row in checkpoint_rows
+        if not confirmed_only or row[2] == "confirmed"
+    ]
+    if not all_decisions and not all_checkpoints:
+        raise RecallError("not_found")
+    decisions = all_decisions[-limit:]
+    checkpoints = all_checkpoints[-limit:]
+    truncated = (
+        len(decisions) < len(all_decisions)
+        or len(checkpoints) < len(all_checkpoints)
+    )
+
+    decision_labels = {}
+    for row in decisions:
+        label = "#%d %s" % (row[0], row[1])
+        tail = _diagram_label(row[2])
+        if tail:
+            label += " " + tail
+        decision_labels[row[0]] = label
+    checkpoint_labels = {}
+    for row in checkpoints:
+        label = "checkpoint #%d" % row[0]
+        tail = _diagram_label(row[1])
+        if tail:
+            label += " " + tail
+        checkpoint_labels[row[0]] = label
+
+    edges = None
+    dates = None
+    lines = []
+    if kind == "flow":
+        lines.append("flowchart TD")
+        for row in decisions:
+            if row[3] == "proposed":
+                lines.append(
+                    '    d%d("%s")' % (row[0], decision_labels[row[0]])
+                )
+            else:
+                lines.append(
+                    '    d%d["%s"]' % (row[0], decision_labels[row[0]])
+                )
+        for row in checkpoints:
+            lines.append(
+                '    c%d(["%s"])' % (row[0], checkpoint_labels[row[0]])
+            )
+        edges = []
+        selected_decisions = {row[0] for row in decisions}
+        # the replacement edges follow the ascending id of the new side
+        for row in decisions:
+            if row[4] is not None and row[4] in selected_decisions:
+                edges.append("    d%d --> d%d" % (row[4], row[0]))
+        selected_checkpoints = {row[0] for row in checkpoints}
+        for checkpoint_id, decision_id in link_rows:
+            if (
+                checkpoint_id in selected_checkpoints
+                and decision_id in selected_decisions
+            ):
+                edges.append(
+                    "    d%d -.-> c%d" % (decision_id, checkpoint_id)
+                )
+        lines.extend(edges)
+    else:
+        # the continuation lines park the colon where the date line
+        # keeps it: the four-space indent, the ten-character date and
+        # one space
+        continuation = " " * 15
+        entries = []
+        for row in decisions:
+            entries.append((row[5], 0, row[0], decision_labels[row[0]]))
+        for row in checkpoints:
+            entries.append((row[3], 1, row[0], checkpoint_labels[row[0]]))
+        entries.sort(key=lambda entry: entry[:3])
+        lines.append("timeline")
+        lines.append("    title " + entity)
+        dates = []
+        current_date = None
+        for created_at, _kind_rank, _record_id, label in entries:
+            date = created_at[:10]
+            if date != current_date:
+                dates.append(date)
+                current_date = date
+                lines.append("    %s : %s" % (date, label))
+            else:
+                lines.append(continuation + ": " + label)
+
+    answer = {
+        "kind": kind,
+        "entity": entity,
+        "decisions": len(decisions),
+        "checkpoints": len(checkpoints),
+    }
+    if kind == "flow":
+        answer["edges"] = len(edges)
+    else:
+        answer["dates"] = len(dates)
+    answer["truncated"] = truncated
+    answer["text"] = "\n".join(lines) + "\n"
+    return answer
+
+
+# ---------------------------------------------------------------------------
 # markdown export
 
 
@@ -3171,6 +3372,35 @@ def build_argparser():
                           help="answer the memory's health findings"
                                " (read-only)")
 
+    sub = subs.add_parser("diagram",
+                          help="render one entity as a Mermaid diagram"
+                               " (read-only)")
+    sub.add_argument("--db", default=None, metavar="PATH",
+                     help=f"database file (default: {DEFAULT_DB_PATH})")
+    sub.add_argument("entity", metavar="ENTITY",
+                     help="the entity whose records the diagram shows")
+    sub.add_argument("--kind", required=True, choices=DIAGRAM_KINDS,
+                     metavar="flow|timeline",
+                     help="the diagram shape: flow (the replacement"
+                          " lines with their checkpoints) or timeline"
+                          " (the records by their date)")
+    sub.add_argument("--confirmed-only", action="store_true",
+                     help="the confirmed records only (the proposed"
+                          " ones stay out)")
+    sub.add_argument("--limit", type=int, default=DIAGRAM_DEFAULT_LIMIT,
+                     metavar="N",
+                     help="the newest records each side takes"
+                          " (1 to %d; default %d)"
+                          % (DIAGRAM_LIMIT_MAX, DIAGRAM_DEFAULT_LIMIT))
+    sub.add_argument("--as", dest="actor", default="human",
+                     metavar="ai|human",
+                     help="accepted like on the other commands; the"
+                          " diagram reads only")
+    sub.add_argument("--json", action="store_true",
+                     help="print the result as JSON")
+    sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
+                     help="human readable output language (default: auto)")
+
 
     sub = subs.add_parser("confirm", parents=[common],
                           help="confirm decisions and checkpoints (human)")
@@ -3467,6 +3697,14 @@ def _run_command(args):
     elif args.command == "doctor":
         result = doctor_db(db, root=args.root)
         notice = result["findings"] != []
+    elif args.command == "diagram":
+        result = render_diagram_text(
+            db,
+            args.entity,
+            args.kind,
+            confirmed_only=bool(args.confirmed_only),
+            limit=args.limit,
+        )
     elif args.command == "prune":
         result = prune_db(
             db,
@@ -3979,6 +4217,8 @@ def main(argv=None):
         _write_out(
             render_resume_md(result, _resolve_lang(args.lang)).encode("utf-8")
         )
+    elif args.command == "diagram":
+        _write_out(result["text"].encode("utf-8"))
     else:
         _write_out(_human_text(args.command, result, _resolve_lang(args.lang)).encode("utf-8"))
     return 1 if notice else 0

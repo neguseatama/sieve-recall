@@ -1,3 +1,12 @@
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- `diagram` answers one entity's records as Mermaid text: `--kind flow` draws the replacement lines and the checkpoints that carry them (rectangles for the confirmed decisions, rounded boxes for the proposed ones, stadium shapes for the checkpoints, dotted arrows for the links), and `--kind timeline` sorts the same labels under their dates.
+- `--confirmed-only` keeps the proposed records out, and `--limit N` (1–100, default 40) takes the newest records of the decisions and the checkpoints each; the labels carry the first line of the stored text with the characters Mermaid reads as structure turned into spaces, cut at 24 characters plus one ellipsis.
+- The `--json` answer carries the counts (`decisions`, `checkpoints`, `edges` or `dates`), the `truncated` flag and the text, and the library rides `render_diagram_text` with the same answer.
+- The diagram is read-only: it opens the memory read-only and never writes, an entity whose filtered records are empty answers `not_found`, a memory file that does not exist answers `db_unusable` and is never created.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added
