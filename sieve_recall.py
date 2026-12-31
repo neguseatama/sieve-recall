@@ -92,7 +92,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -1660,6 +1660,242 @@ def render_overview_md(result, lang):
                 lines[-1] += " [提案中 %d]" % proposed
             else:
                 lines[-1] += " [proposed %d]" % proposed
+    return "\n".join(lines) + "\n"
+
+
+# ---- 0.8.0: the changes since one point --------------------------------
+
+# The cap of the `changes` answer (the decisions and the checkpoints
+# together) and the cap of one body line, in code points.
+CHANGES_LIMIT_MAX = 200
+CHANGES_TEXT_CHARS = 60
+
+# The words one changes line carries, per language: the record kind,
+# the `next` word and the two review words. The categories and the
+# dates ride as they are.
+_CHANGES_WORDS = {
+    "en": {"decision": "decision", "checkpoint": "checkpoint",
+           "next": "next", "confirmed": "confirmed",
+           "proposed": "proposed", "empty": "(no changes)",
+           "since": "Since"},
+    "ja": {"decision": "判断", "checkpoint": "到達点", "next": "次",
+           "confirmed": "確認済み", "proposed": "提案中",
+           "empty": "（変更なし）", "since": "以降"},
+}
+
+
+def _changes_one_line(text):
+    """One line only, the whitespace runs collapsed, cut at 60 code
+    points plus one ellipsis."""
+    split = text.splitlines()
+    first = split[0] if split else ""
+    collapsed = " ".join(first.split())
+    if len(collapsed) > CHANGES_TEXT_CHARS:
+        return collapsed[:CHANGES_TEXT_CHARS] + "…"
+    return collapsed
+
+
+def changes_since(db, *, entity=None, since_date=None,
+                  since_checkpoint=None, limit=100):
+    """Answer what was recorded since one point (read-only; 0.8.0).
+
+    `since_date` (`YYYY-MM-DD`) keeps the records created at or after
+    that day's midnight; `since_checkpoint` keeps the records created
+    strictly after that checkpoint (the checkpoint itself stays out).
+    Exactly one of the two rides (`ValueError` otherwise). `entity`
+    narrows the answer; without it every entity rides. The decisions
+    and the checkpoints both ride, the proposed ones and the replaced
+    ones included. The answer keeps the newest `limit` records (the
+    decisions and the checkpoints together, 1 to `CHANGES_LIMIT_MAX`:
+    outside that range the closed `invalid_history` word answers) and
+    `truncated` reports the ones left out, while `counts` names the
+    whole record count. The rows ride the `list` and the `checkpoints`
+    items with `created_at` beside them. Read-only: the database is
+    never written, and a memory file that does not exist answers
+    `db_unusable`, never created."""
+    if (since_date is None) == (since_checkpoint is None):
+        raise ValueError(
+            "exactly one of since_date and since_checkpoint is required")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise RecallError("invalid_history") from None
+    if limit < 1 or limit > CHANGES_LIMIT_MAX:
+        raise RecallError("invalid_history")
+    if entity is not None:
+        _check_entity(entity)
+    if since_date is not None:
+        cutoff = _prune_date(since_date) + "T00:00:00Z"
+        strict = False
+    else:
+        if not isinstance(since_checkpoint, int) or isinstance(
+                since_checkpoint, bool):
+            raise RecallError("target_not_found")
+        conn = _connect_readonly(db)
+        try:
+            row = conn.execute(
+                "SELECT created_at FROM checkpoints WHERE id = ?",
+                (since_checkpoint,),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise RecallError("db_unusable") from exc
+        finally:
+            conn.close()
+        if row is None:
+            raise RecallError("target_not_found")
+        cutoff = row[0]
+        strict = True
+
+    conn = _connect_readonly(db)
+    try:
+        try:
+            decisions = []
+            checkpoints = []
+            clauses = ["created_at > ?" if strict else "created_at >= ?"]
+            params = [cutoff]
+            if entity is not None:
+                clauses.append("entity = ?")
+                params.append(entity)
+            where = " AND ".join(clauses)
+            for row in conn.execute(
+                    "SELECT id FROM decisions WHERE " + where,
+                    params):
+                item = _decision_item(conn, row[0], None)
+                if item is not None:
+                    decisions.append(item)
+            for row in conn.execute(
+                    "SELECT id, entity, session_label, status, review,"
+                    " current_state, next_action, created_at"
+                    " FROM checkpoints WHERE " + where,
+                    params):
+                checkpoints.append({
+                    "id": row[0],
+                    "entity": row[1],
+                    "session_label": row[2],
+                    "status": row[3],
+                    "review": row[4],
+                    "current_state": row[5],
+                    "next_action": row[6],
+                    "created_at": row[7],
+                })
+        except sqlite3.Error as exc:
+            raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+
+    # the newest records ride: the order inside one stamp is the
+    # checkpoint before the decision, the larger id first (the exact
+    # reverse of the printed order)
+    combined = (
+        [(item["created_at"], 1, -item["id"], "decision", item)
+         for item in decisions]
+        + [(item["created_at"], 0, -item["id"], "checkpoint", item)
+           for item in checkpoints]
+    )
+    combined.sort(key=lambda row: (row[0], row[1], row[2]),
+                  reverse=True)
+    total = len(combined)
+    truncated = total > limit
+    kept = combined[:limit]
+
+    def _old_key(row):
+        # the printed order: the stamp ascending, the decision before
+        # the checkpoint, then the smaller id first
+        return (row[0], 1 if row[3] == "checkpoint" else 0, -row[2])
+
+    kept.sort(key=_old_key)
+    entities = {}
+    for _stamp, _kind_rank, _neg_id, kind, item in kept:
+        entities.setdefault(item["entity"], {"decisions": [],
+                                             "checkpoints": []})
+        entities[item["entity"]][kind + "s"].append(item)
+    return {
+        "since": (
+            {"checkpoint": since_checkpoint, "created_at": cutoff}
+            if strict else {"date": _prune_date(since_date)}
+        ),
+        "entities": [
+            {"entity": name,
+             "decisions": entities[name]["decisions"],
+             "checkpoints": entities[name]["checkpoints"]}
+            for name in sorted(entities)
+        ],
+        "counts": {"decisions": sum(1 for row in combined
+                                    if row[3] == "decision"),
+                   "checkpoints": sum(1 for row in combined
+                                      if row[3] == "checkpoint")},
+        "truncated": truncated,
+    }
+
+
+def render_changes_md(result, lang):
+    """Shape one `changes_since` answer into the one-screen Markdown.
+
+    The text starts with the same notice the resume rides, then the
+    `Since` line (`以降` in Japanese), then one section per entity with
+    one line per record: the decision lines carry the category, the
+    summary, the review word and the creation date, the checkpoint
+    lines carry the session label, the state, the next action, the
+    review word and the date, ascending by the stamp (the decision
+    before the checkpoint at one stamp, then the id). The summary, the
+    state and the next action ride one line each, the whitespace runs
+    collapsed, cut at 60 code points plus one ellipsis. When nothing
+    changed, one `(no changes)` line rides in the place of the
+    sections. A pure function: the same answer and language always
+    answer the same bytes, LF line endings and one trailing newline.
+    """
+    if lang not in _CHANGES_WORDS:
+        raise ValueError(
+            "lang must be one of: " + ", ".join(sorted(_CHANGES_WORDS))
+        )
+    words = _CHANGES_WORDS[lang]
+    since = result.get("since") or {}
+    if "date" in since:
+        since_line = "%s: %s" % (words["since"], since["date"])
+    else:
+        since_line = "%s: %s #%d (%s)" % (
+            words["since"],
+            words["checkpoint"],
+            since.get("checkpoint"),
+            since.get("created_at"),
+        )
+    lines = [RESUME_NOTICE, "", since_line, ""]
+    rows = result.get("entities") or []
+    if not rows:
+        lines.append(words["empty"])
+        return "\n".join(lines) + "\n"
+    for index, section in enumerate(rows):
+        if index:
+            lines.append("")
+        lines.append("## %s" % section.get("entity"))
+        lines.append("")
+        entries = (
+            [(item["created_at"], 0, -item["id"], "decision", item)
+             for item in (section.get("decisions") or [])]
+            + [(item["created_at"], 1, -item["id"], "checkpoint", item)
+               for item in (section.get("checkpoints") or [])]
+        )
+        entries.sort(key=lambda row: (-row[1], row[2]))
+        entries.sort(key=lambda row: row[0])
+        for _stamp, _kind_rank, _neg_id, kind, item in entries:
+            review = words[item.get("review") or ""]
+            date = (item.get("created_at") or "").split("T")[0]
+            if kind == "decision":
+                lines.append(
+                    "- %s #%d %s: %s [%s] %s"
+                    % (words["decision"], item["id"],
+                       item.get("category"),
+                       _changes_one_line(item.get("summary") or ""),
+                       review, date))
+            else:
+                lines.append(
+                    "- %s #%d %s: %s / %s: %s [%s] %s"
+                    % (words["checkpoint"], item["id"],
+                       item.get("session_label"),
+                       _changes_one_line(item.get("current_state") or ""),
+                       words["next"],
+                       _changes_one_line(item.get("next_action") or ""),
+                       review, date))
     return "\n".join(lines) + "\n"
 
 
@@ -3654,6 +3890,25 @@ def build_argparser():
                      help="answer format: json answers the counts (the"
                           " default), md writes the one-screen markdown")
 
+    sub = subs.add_parser("changes", parents=[common],
+                          help="answer what changed since one point"
+                               " (read-only)")
+    sub.add_argument("entity", nargs="?", default=None,
+                     help="one entity (every entity when left out)")
+    sub.add_argument("--since", default=None, metavar="DATE",
+                     help="keep the records created at or after this"
+                          " day, YYYY-MM-DD")
+    sub.add_argument("--since-checkpoint", dest="since_checkpoint",
+                     type=int, default=None, metavar="ID",
+                     help="keep the records created after this"
+                          " checkpoint")
+    sub.add_argument("--limit", type=int, default=100, metavar="N",
+                     help="the newest records the answer keeps"
+                          " (1 to %d; default 100)" % CHANGES_LIMIT_MAX)
+    sub.add_argument("--format", choices=("json", "md"), default="json",
+                     help="answer format: json answers the counts (the"
+                          " default), md writes the one-screen markdown")
+
     sub = subs.add_parser("confirm", parents=[common],
                           help="confirm decisions and checkpoints (human)")
     sub.add_argument("id", type=int, nargs="*", metavar="ID")
@@ -3908,6 +4163,16 @@ def _run_command(args):
         )
     elif args.command == "overview":
         result = overview_db(db, limit=MAX_RECALL_ITEMS)
+    elif args.command == "changes":
+        if (args.since is None) == (args.since_checkpoint is None):
+            raise _OptionError("invalid_option")
+        result = changes_since(
+            db,
+            entity=args.entity,
+            since_date=args.since,
+            since_checkpoint=args.since_checkpoint,
+            limit=args.limit,
+        )
     elif args.command == "confirm":
         if args.all_proposed:
             if args.id:
@@ -4475,6 +4740,14 @@ def main(argv=None):
                 "utf-8")
         )
     elif args.command == "overview":
+        text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+        _write_out(text.encode("utf-8"))
+    elif args.command == "changes" and args.format == "md":
+        _write_out(
+            render_changes_md(result, _resolve_lang(args.lang)).encode(
+                "utf-8")
+        )
+    elif args.command == "changes":
         text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
         _write_out(text.encode("utf-8"))
     elif args.command == "resume" and args.format == "md":

@@ -1,3 +1,11 @@
+## [0.8.0] - 2026-12-31
+
+### Added
+
+- `changes` answers what was recorded since one point (`--since YYYY-MM-DD` or `--since-checkpoint ID`): the decisions and the checkpoints of one entity or every entity, the proposed and the replaced ones included, as the `list` and the `checkpoints` items with their creation stamps, the newest ones kept by `--limit` with one flag naming what was left out.
+- `--format md` writes the same answer as the one-screen Markdown (the `Since` line, one section per entity, one record per line) for reading before resuming; the operation reads only, so a missing memory answers `db_unusable` and is never created.
+
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

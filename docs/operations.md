@@ -89,6 +89,8 @@ answer = resume_session("./memory.db", "proj-1")
 | `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
 | `render_diagram_text(db_path, entity, kind, *, confirmed_only, limit, root)` | `{kind, entity, decisions, checkpoints, edges or dates, truncated, text}` — one entity's records as Mermaid text (`flow` or `timeline`); read-only, so a missing memory answers `db_unusable` and an empty filtered answer answers `not_found` |
 | `overview_db(db_path, *, limit=100)` | `{entities[], total, truncated}` — one row per entity in the name order with `entity`, `decisions`, `proposed` (the proposed decisions and checkpoints together), `open_checkpoints` and `latest_open` (the id, the session label and the next action of the open checkpoint with the largest id, or `null`); read-only, so a missing memory answers `db_unusable`, and the rows ride the `MAX_RECALL_ITEMS` cap that `truncated` reports |
+| `changes_since(db_path, *, entity, since_date, since_checkpoint, limit=100)` | `{since, entities[], counts, truncated}` — the records created since one point (exactly one of `since_date` (`YYYY-MM-DD`, the day's midnight included) and `since_checkpoint` (strictly after)); the decisions and the checkpoints of one entity or every entity ride the `list` and the `checkpoints` items with `created_at` beside them, the entities in the name order, the rows ascending inside. The newest `limit` records (1 to 200) stay, `truncated` reports the rest and `counts` names the whole count; read-only, so a missing memory answers `db_unusable` |
+| `render_changes_md(result, lang)` | the one-screen Markdown string of one changes answer; a pure function of the answer and the language |
 | `render_overview_md(result, lang)` | the one-screen Markdown string of one overview answer; a pure function of the answer and the language |
 | `backup_db(db_path, out_file)` | `{status: backed_up, integrity, decisions, checkpoints}` — the copy is one new file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed` |
 | `check_db(db_path)` | `{integrity, user_version, decisions, checkpoints}` — a read-only report of one database |
@@ -173,6 +175,36 @@ ride one line each, the whitespace runs collapsed, cut at 40 code
 points plus one ellipsis. The CLI answers the same bytes through
 `overview` (JSON by default, `--format md` for the Markdown).
 
+## The changes
+
+`changes_since(db_path, *, entity, since_date, since_checkpoint,
+limit=100)` answers what was recorded since one point: exactly one of
+`since_date` (`YYYY-MM-DD`; the records created at or after that day's
+midnight) and `since_checkpoint` (the records created strictly after
+that checkpoint, the checkpoint itself out) rides, and `entity`
+narrows the answer. The decisions and the checkpoints both ride - the
+proposed ones and the replaced ones included - as the `list` and the
+`checkpoints` items with `created_at` beside them, the entities in the
+name order and the rows ascending inside. The answer keeps the newest
+`limit` records (1 to 200, `invalid_history` outside) and `truncated`
+reports the rest, while `counts` names the whole record count. A day
+outside the calendar answers `invalid_date`, a missing checkpoint
+answers `target_not_found`, and a memory file that does not exist
+answers `db_unusable`, never created; a point with nothing after it is
+no error - the empty answer rides.
+
+`render_changes_md(result, lang)` shapes the answer into the
+one-screen Markdown: the same notice the resume rides, then the
+`Since` line (`以降` in Japanese; the checkpoint point names the
+checkpoint and its creation stamp), then one section per entity with
+one line per record, ascending by the stamp (the decision before the
+checkpoint at one stamp, then the id). The summary, the state and the
+next action ride one line each, the whitespace runs collapsed, cut at
+60 code points plus one ellipsis. When nothing changed, one
+`(no changes)` line rides in the place of the sections. The CLI
+answers the same bytes through `changes` (JSON by default, `--format
+md` for the Markdown).
+
 ## The diagram text
 
 `render_diagram_text(db_path, entity, kind, *, confirmed_only=False,
@@ -223,6 +255,8 @@ sieve-recall checkpoint ENTITY SESSION_LABEL CURRENT_STATE NEXT_ACTION
 sieve-recall resume     ENTITY [SESSION_LABEL] [--format json|md]
                         [--budget N] [--history N]
 sieve-recall overview   [--format json|md]
+sieve-recall changes    [ENTITY] (--since DATE | --since-checkpoint ID)
+                        [--limit N] [--format json|md]
 sieve-recall diagram    ENTITY --kind flow|timeline [--confirmed-only]
                         [--limit N]
 sieve-recall confirm    ID [ID ...] | --all-proposed [--entity ENTITY]

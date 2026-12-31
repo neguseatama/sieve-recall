@@ -129,7 +129,7 @@ class T01_VocabularyConstants(unittest.TestCase):
         )
 
     def test_module_version(self):
-        self.assertEqual(sieve_recall.__version__, "0.7.0")
+        self.assertEqual(sieve_recall.__version__, "0.8.0")
 
 
 class T02_NewDatabase(unittest.TestCase):
