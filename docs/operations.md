@@ -87,6 +87,7 @@ answer = resume_session("./memory.db", "proj-1")
 | `list_entities(db_path)` | `{entities[]}` — the entity names with their record counts |
 | `audit_drift(db_path, *, root)` | `{counts, records, items[]}` — `counts` carries all five drift states, `records` the number of the records (decisions and checkpoints), `items` the linked records ascending by id with `kind` (`decision` or `checkpoint`), `id`, `entity` and `drift_status` |
 | `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
+| `render_diagram_text(db_path, entity, kind, *, confirmed_only, limit, root)` | `{kind, entity, decisions, checkpoints, edges or dates, truncated, text}` — one entity's records as Mermaid text (`flow` or `timeline`); read-only, so a missing memory answers `db_unusable` and an empty filtered answer answers `not_found` |
 | `backup_db(db_path, out_file)` | `{status: backed_up, integrity, decisions, checkpoints}` — the copy is one new file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed` |
 | `check_db(db_path)` | `{integrity, user_version, decisions, checkpoints}` — a read-only report of one database |
 | `dump_db(db_path, out_file)` | `{status: dumped, decisions, checkpoints, sha256}` — every record of the database in one new JSON file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed`, and two dumps of one database answer the same bytes |
@@ -142,6 +143,37 @@ the database is only read. The same database answers the same bytes.
 The entity names match the entity form, so they ride the file names
 unchanged.
 
+## The diagram text
+
+`render_diagram_text(db_path, entity, kind, *, confirmed_only=False,
+limit=40, root=None)` answers one entity's records as Mermaid text,
+and the `diagram` command prints it with nothing else on the output.
+`--kind flow` answers `flowchart TD`: one node per decision - a
+rectangle when confirmed, a rounded box when `proposed` - one stadium
+per checkpoint, the replacement lines as solid arrows old to new, and
+the checkpoint links as dotted arrows. `--kind timeline` answers the
+same labels under their `created_at` dates: the date ascending, inside
+a date the creation time with the decisions before the checkpoints and
+the id, and the continuation lines aligned under the date. The labels
+carry the first line of the stored text: the characters Mermaid reads
+as structure (quotes, brackets, braces, angle brackets, pipes, colons)
+and the control characters ride as spaces, the whitespace runs
+collapse to one space, and a tail past 24 characters answers its first
+24 characters plus one ellipsis; an empty tail carries no summary.
+
+The answer is a dict: `kind`, `entity`, `decisions`, `checkpoints`,
+then `edges` for a flow or `dates` for a timeline, `truncated` (true
+when the limit cut either side) and `text` (one trailing newline).
+`--limit N` takes the newest N records of the decisions and the
+checkpoints each (1 to 100, default 40) and prints the cut in
+ascending id order; `--confirmed-only` keeps the proposed records out.
+Only records that ride the answer carry their edges. An entity whose
+filtered records are empty answers `not_found`, a limit outside 1–100
+answers `invalid_history`, and a memory file that does not exist
+answers `db_unusable`. The database rides the read-only connection:
+nothing is written and no file or folder is created, and two runs of
+one command answer the same bytes.
+
 ## CLI
 
 ```
@@ -159,6 +191,8 @@ sieve-recall checkpoint ENTITY SESSION_LABEL CURRENT_STATE NEXT_ACTION
                         [--decision-ids 1,2,3] [--receipt-run-id ID]
                         [--receipt-digest DIGEST] [--close-previous]
 sieve-recall resume     ENTITY [SESSION_LABEL] [--format json|md]
+sieve-recall diagram    ENTITY --kind flow|timeline [--confirmed-only]
+                        [--limit N]
 sieve-recall confirm    ID [ID ...] | --all-proposed [--entity ENTITY]
 sieve-recall forget     ID
 sieve-recall close      ID
@@ -181,7 +215,11 @@ Common options: `--db PATH`, `--root PATH`, `--out DIR`,
 ja|en|auto`. `export` takes `--out DIR` as the folder that receives the
 files, `backup` takes `--out FILE` as the new file that receives the
 copy, and neither takes `--as` or a receipt folder; `check` takes only
-the database. `confirm`, `forget`, `close` and `reopen` name one or
+the database. `diagram` takes `--kind` (required, `flow` or
+`timeline`), `--confirmed-only` and `--limit N` (1 to 100, default
+40), reads only, and answers the Mermaid text itself; the `--json`
+answer carries the counts and the text. `confirm`, `forget`, `close`
+and `reopen` name one or
 more decision or checkpoint ids; the decision table is asked first,
 then the checkpoint table, and several ids change all records together
 or none. The console command writes as a human by default; an AI

@@ -29,6 +29,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: install the package (the write pipeline needs sieve-redact)
         run: python -m pip install .
+      - name: install the render check dependency (test only)
+        run: python -m pip install "sieve-notes==0.46.0"
       - name: extra public text patterns (repository secret)
         shell: bash
         env:
@@ -110,6 +112,12 @@ jobs:
           cp tests/test_02*.py "$RUNNER_TEMP/wheel-review/"
           cd "$RUNNER_TEMP/wheel-review"
           "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_02*.py" -v
+      - name: wheel feature check (the diagram runs from the installed wheel)
+        run: |
+          mkdir "$RUNNER_TEMP/wheel-diagram"
+          cp tests/test_028.py "$RUNNER_TEMP/wheel-diagram/test_028.py"
+          cd "$RUNNER_TEMP/wheel-diagram"
+          "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_028.py" -v
       - name: console script check (the CLI entry runs from the installed wheel)
         run: |
           "$GITHUB_WORKSPACE/.fresh-venv/bin/sieve-recall" entities --db "$RUNNER_TEMP/cli-check.db" --json

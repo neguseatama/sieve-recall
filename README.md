@@ -1,4 +1,4 @@
-# Sieve Recall v0.5.0
+# Sieve Recall v0.6.0
 
 English | [日本語](https://github.com/neguseatama/sieve-recall/blob/main/README.ja.md)
 
@@ -30,7 +30,10 @@ the cap, the duplicate summaries and the drifted notes - and `prune`
 deletes the replaced decisions and the closed checkpoints that predate
 a date (a dry run by default, a human-only operation). `resume
 --history N` attaches the past checkpoints of the same entity to the
-handoff, so the next session sees where the work came from.
+handoff, so the next session sees where the work came from. `diagram`
+renders one entity's records as Mermaid text - a flow of the
+replacement lines with their checkpoints, or a timeline by date - that
+a note app draws as it is.
 
 1. **Decisions** — `remember` records one design decision with a category
    (`goal`, `context`, `implementation`, `caveat`, `learning`), a short
@@ -156,6 +159,30 @@ The next session (or the next AI client) starts from that answer: with
 `--format md` the answer comes as Markdown to paste at the top of the
 new session, and the exported folder opens the same records in a note
 app.
+
+## The records as a diagram
+
+`diagram` renders one entity's records as Mermaid text. `--kind flow`
+answers one node per decision - a rectangle when confirmed, a rounded
+box when proposed - one stadium shape per checkpoint, the replacement
+lines as solid arrows and the checkpoint links as dotted ones, and
+`--kind timeline` sorts the same records under their dates. The
+operation reads only, and the labels stay short: the first line of the
+stored text, with the characters Mermaid reads as structure turned
+into spaces. Paste the text into a note inside a `mermaid` fence and
+the note app draws it - Notes renders it as it is.
+
+```console
+$ sieve-recall diagram app --kind flow --db ./memory.db
+flowchart TD
+    d1["#1 goal 目的を決めた"]
+    d2["#2 implementation 古い方針"]
+    d3["#3 implementation 新しい方針"]
+    d4("#4 caveat 注意 引用 括弧")
+    c1(["checkpoint #1 m1"])
+    d2 --> d3
+    d3 -.-> c1
+```
 
 ## Where the data lives
 
