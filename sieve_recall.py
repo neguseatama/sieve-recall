@@ -92,7 +92,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -198,6 +198,12 @@ RESUME_MD_HEADINGS = {
         "superseded": "Superseded",
     },
 }
+
+# 0.7.0: the budget cap of the resume's markdown form, in code points.
+# The plain call keeps the 0.6.0 bytes; the budget trims the history
+# and the decision rows that matter less until the answer fits.
+RESUME_BUDGET_MIN = 100
+RESUME_BUDGET_MAX = 20000
 
 _SCHEMA = (
     """
@@ -1381,7 +1387,7 @@ def _md_block(word, items_lines):
     return [f"## {word}", ""] + items_lines
 
 
-def render_resume_md(result, lang):
+def render_resume_md(result, lang, *, budget=None):
     """Shape one `resume_session` answer into paste-ready Markdown.
 
     A pure function: the same answer and language always answer the same
@@ -1391,15 +1397,99 @@ def render_resume_md(result, lang):
     drifted items. Every body field is collapsed to one line, so stored
     text never passes for a heading or a bullet, and only relative note
     paths ride the answer. The heading words ride `RESUME_MD_HEADINGS`.
+
+    0.7.0: with `budget`, the text is trimmed to the given count of code
+    points, keeping the parts that matter: the notice, the checkpoint
+    and the drift rows always stay, and the other items leave one at a
+    time in the documented order - the history (the oldest first), then
+    the proposed decisions and the confirmed ones (the list tails
+    first) - until the answer fits. A section whose items all left
+    rides its heading gone. When something left, one empty line and
+    one `(omitted: ...)` line ride the tail, and the line counts toward
+    the budget. A budget outside `RESUME_BUDGET_MIN` and
+    `RESUME_BUDGET_MAX` answers `ValueError`; an answer the required
+    part alone cannot fill answers the closed `too_long` word. The
+    plain call (`budget=None`) keeps the 0.6.0 bytes.
     """
     if lang not in RESUME_MD_HEADINGS:
         raise ValueError(
             "lang must be one of: " + ", ".join(sorted(RESUME_MD_HEADINGS))
         )
+    if budget is None:
+        return _resume_md_text(result, lang, None)
+    limit = _check_resume_budget(budget)
+    return _resume_md_text(result, lang, limit)
+
+
+def _check_resume_budget(budget):
+    """The budget value: an integer inside the closed range, or the
+    argument's own ValueError."""
+    try:
+        limit = int(budget)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "budget must be an integer between %d and %d"
+            % (RESUME_BUDGET_MIN, RESUME_BUDGET_MAX)
+        ) from None
+    if limit < RESUME_BUDGET_MIN or limit > RESUME_BUDGET_MAX:
+        raise ValueError(
+            "budget must be between %d and %d"
+            % (RESUME_BUDGET_MIN, RESUME_BUDGET_MAX)
+        )
+    return limit
+
+
+def _resume_md_text(result, lang, limit):
+    """The Markdown body: the plain form when `limit` is None (the
+    0.6.0 bytes), and the budgeted form - the omission candidates leave
+    one at a time until the text, the omitted line included, fits -
+    when one rides."""
     words = RESUME_MD_HEADINGS[lang]
-    lines = [RESUME_NOTICE]
     checkpoint = result.get("checkpoint")
     active = list(result.get("active_decisions") or [])[:MAX_RECALL_ITEMS]
+    history_items = list(result.get("history") or [])
+    confirmed_lines = _md_decision_lines(
+        [item for item in active if item.get("review") == "confirmed"])
+    proposed_lines = _md_decision_lines(
+        [item for item in active if item.get("review") == "proposed"])
+    drifted = [
+        item for item in active if item.get("drift_status") in _NOTICE_DRIFT
+    ]
+    drift_lines = [
+        f"- #{item['id']} {item['drift_status']}" for item in drifted
+    ]
+    omit = {"history": 0, "decisions": 0}
+    text = _resume_md_lines(lang, words, checkpoint, history_items,
+                            confirmed_lines, proposed_lines,
+                            drift_lines, omit)
+    if limit is None or len(text) <= limit:
+        return text
+    # the omission candidates ride the documented order: the history
+    # (the oldest first - the list rides the newest id first), then the
+    # proposed decisions and the confirmed ones (the tails first)
+    order = ([("history", i) for i in reversed(range(len(history_items)))]
+             + [("decisions", i)
+                for i in reversed(range(len(proposed_lines)))]
+             + [("decisions", i)
+                for i in reversed(range(len(confirmed_lines)))])
+    for kind, _index in order:
+        omit[kind] += 1
+        text = _resume_md_lines(lang, words, checkpoint, history_items,
+                                confirmed_lines, proposed_lines,
+                                drift_lines, omit)
+        if len(text) <= limit:
+            return text
+    raise RecallError("too_long")
+
+
+def _resume_md_lines(lang, words, checkpoint, history_items,
+                     confirmed_lines, proposed_lines, drift_lines, omit):
+    """One Markdown answer from the fixed parts: the required notice,
+    checkpoint and drift rows stay, the other sections ride the kept
+    items (the history leaves the oldest first, the decisions leave the
+    list tails first), and one `(omitted: ...)` line rides the tail
+    when something left."""
+    lines = [RESUME_NOTICE]
     if checkpoint is not None:
         lines.append("")
         lines.append(f"## {words['checkpoint']}")
@@ -1412,30 +1502,164 @@ def render_resume_md(result, lang):
             f"- {'次' if lang == 'ja' else 'next'}:"
             f" {_md_one_line(checkpoint['next_action'])}"
         )
-    history_items = list(result.get("history") or [])
-    if checkpoint is not None and history_items:
+    kept_history = history_items[:len(history_items) - omit["history"]] \
+        if omit["history"] else history_items
+    if checkpoint is not None and kept_history:
         lines.append("")
         lines.append(f"## {words['history']}")
         lines.append("")
-        for item in history_items:
+        for item in kept_history:
             lines.append(
                 f"- {_md_one_line(item['session_label'])}:"
                 f" {_md_one_line(item['current_state'])}"
                 f" / {'次' if lang == 'ja' else 'next'}:"
                 f" {_md_one_line(item['next_action'])}"
             )
-    confirmed = [item for item in active if item.get("review") == "confirmed"]
-    proposed = [item for item in active if item.get("review") == "proposed"]
-    drifted = [
-        item for item in active if item.get("drift_status") in _NOTICE_DRIFT
-    ]
-    _md_add_section(lines, words["confirmed"], _md_decision_lines(confirmed))
-    _md_add_section(lines, words["proposed"], _md_decision_lines(proposed))
-    _md_add_section(
-        lines,
-        words["drift"],
-        [f"- #{item['id']} {item['drift_status']}" for item in drifted],
-    )
+    # the decision omissions ride the tails first: the proposed lines
+    # carry the count first, the confirmed ones take the rest
+    prop_omit = min(omit["decisions"], len(proposed_lines))
+    conf_omit = omit["decisions"] - prop_omit
+    kept_proposed = proposed_lines[:len(proposed_lines) - prop_omit] \
+        if prop_omit else proposed_lines
+    kept_confirmed = confirmed_lines[:len(confirmed_lines) - conf_omit] \
+        if conf_omit else confirmed_lines
+    _md_add_section(lines, words["confirmed"], kept_confirmed)
+    _md_add_section(lines, words["proposed"], kept_proposed)
+    _md_add_section(lines, words["drift"], drift_lines)
+    if omit["history"] or omit["decisions"]:
+        parts = []
+        if omit["history"]:
+            parts.append("history %d" % omit["history"])
+        if omit["decisions"]:
+            parts.append("decisions %d" % omit["decisions"])
+        lines.append("")
+        lines.append("(omitted: %s)" % ", ".join(parts))
+    return "\n".join(lines) + "\n"
+
+
+# ---- 0.7.0: the overview across the entities ---------------------------
+
+# The heading word and the two fixed sentences the overview's markdown
+# answer carries, per language. The closed words ride the same seat the
+# resume's headings do.
+_OVERVIEW_HEADINGS = {"ja": "プロジェクト", "en": "Entities"}
+_OVERVIEW_TEXT_CHARS = 40
+_OVERVIEW_EMPTY = {"ja": "開いた到達点なし", "en": "no open checkpoint"}
+
+
+def _overview_one_line(text):
+    """One line only, the whitespace runs collapsed, cut at 40 code
+    points plus one ellipsis."""
+    split = text.splitlines()
+    first = split[0] if split else ""
+    collapsed = " ".join(first.split())
+    if len(collapsed) > _OVERVIEW_TEXT_CHARS:
+        return collapsed[:_OVERVIEW_TEXT_CHARS] + "…"
+    return collapsed
+
+
+def overview_db(db, *, limit=MAX_RECALL_ITEMS):
+    """Answer every entity's present state (read-only; 0.7.0).
+
+    One row per entity in the name ascending order: the decision count,
+    the proposed count (the proposed decisions and checkpoints
+    together, the same counting the doctor rides), the open checkpoint
+    count and the open checkpoint with the largest id (its id, its
+    session label and its next action; `None` when none is open). The
+    rows ride the `MAX_RECALL_ITEMS` cap and `truncated` reports it,
+    with `total` naming the whole entity count. Read-only: the database
+    is never written, and a memory file that does not exist answers
+    `db_unusable`, never created.
+    """
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise RecallError("invalid_history") from None
+    if limit < 1:
+        raise RecallError("invalid_history")
+    limit = min(limit, MAX_RECALL_ITEMS)
+    conn = _connect_readonly(db)
+    try:
+        try:
+            entities = [
+                row[0] for row in conn.execute(
+                    "SELECT entity FROM ("
+                    " SELECT entity FROM decisions"
+                    " UNION SELECT entity FROM checkpoints)"
+                    " GROUP BY entity ORDER BY entity").fetchall()
+            ]
+            total = len(entities)
+            truncated = total > limit
+            rows = []
+            for entity in entities[:limit]:
+                decisions, proposed_d = conn.execute(
+                    "SELECT COUNT(*),"
+                    " COALESCE(SUM(review = 'proposed'), 0)"
+                    " FROM decisions WHERE entity = ?",
+                    (entity,)).fetchone()
+                _checkpoints, proposed_c, open_c = conn.execute(
+                    "SELECT COUNT(*),"
+                    " COALESCE(SUM(review = 'proposed'), 0),"
+                    " COALESCE(SUM(status = 'open'), 0)"
+                    " FROM checkpoints WHERE entity = ?",
+                    (entity,)).fetchone()
+                latest = conn.execute(
+                    "SELECT id, session_label, next_action"
+                    " FROM checkpoints WHERE entity = ?"
+                    " AND status = 'open' ORDER BY id DESC LIMIT 1",
+                    (entity,)).fetchone()
+                rows.append({
+                    "entity": entity,
+                    "decisions": decisions,
+                    "proposed": proposed_d + proposed_c,
+                    "open_checkpoints": open_c,
+                    "latest_open": (
+                        {"id": latest[0], "session_label": latest[1],
+                         "next_action": latest[2]}
+                        if latest is not None else None),
+                })
+        except sqlite3.Error as exc:
+            raise RecallError("db_unusable") from exc
+    finally:
+        conn.close()
+    return {"entities": rows, "total": total, "truncated": truncated}
+
+
+def render_overview_md(result, lang):
+    """Shape one `overview_db` answer into the one-screen Markdown.
+
+    The text starts with the same notice the resume rides, then the
+    heading, then one line per entity: the open checkpoint's label and
+    next action when one is open (`no open checkpoint` when none is),
+    with the proposed count beside the line when one rides. The label
+    and the next action ride one line each, the whitespace runs
+    collapsed, cut at 40 code points plus one ellipsis. A pure
+    function: the same answer and language always answer the same
+    bytes, LF line endings and one trailing newline.
+    """
+    if lang not in _OVERVIEW_HEADINGS:
+        raise ValueError(
+            "lang must be one of: " + ", ".join(sorted(_OVERVIEW_HEADINGS))
+        )
+    lines = [RESUME_NOTICE, "", "## %s" % _OVERVIEW_HEADINGS[lang], ""]
+    for row in result.get("entities") or []:
+        latest = row.get("latest_open")
+        if latest is not None:
+            lines.append(
+                "- %s: %s / %s: %s"
+                % (row.get("entity"),
+                   _overview_one_line(latest.get("session_label") or ""),
+                   "次" if lang == "ja" else "next",
+                   _overview_one_line(latest.get("next_action") or "")))
+        else:
+            lines.append(
+                "- %s: %s" % (row.get("entity"), _OVERVIEW_EMPTY[lang]))
+        proposed = row.get("proposed") or 0
+        if proposed:
+            if lang == "ja":
+                lines[-1] += " [提案中 %d]" % proposed
+            else:
+                lines[-1] += " [proposed %d]" % proposed
     return "\n".join(lines) + "\n"
 
 
@@ -3285,6 +3509,22 @@ class _Parser(argparse.ArgumentParser):
         raise _OptionError(message)
 
 
+def _budget_value(value):
+    """The `--budget` argument: an integer inside the closed range, or
+    the parser's own error (which rides `invalid_option`)."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "budget must be between %d and %d"
+            % (RESUME_BUDGET_MIN, RESUME_BUDGET_MAX)) from None
+    if number < RESUME_BUDGET_MIN or number > RESUME_BUDGET_MAX:
+        raise argparse.ArgumentTypeError(
+            "budget must be between %d and %d"
+            % (RESUME_BUDGET_MIN, RESUME_BUDGET_MAX))
+    return number
+
+
 def build_argparser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=None, metavar="PATH",
@@ -3364,6 +3604,11 @@ def build_argparser():
     sub.add_argument("--history", type=int, default=0, metavar="N",
                      help="attach the past checkpoints of the entity"
                           " (0 to %d; default 0)" % RESUME_HISTORY_MAX)
+    sub.add_argument("--budget", type=_budget_value, default=None,
+                     metavar="N",
+                     help="trim the markdown answer to N code points"
+                          " (%d to %d; the markdown form only)"
+                          % (RESUME_BUDGET_MIN, RESUME_BUDGET_MAX))
     sub.add_argument("--format", choices=("json", "md"), default="json",
                      help="answer format: json keeps the classic answer"
                           " (default), md writes the paste-ready markdown")
@@ -3401,6 +3646,13 @@ def build_argparser():
     sub.add_argument("--lang", choices=("ja", "en", "auto"), default="auto",
                      help="human readable output language (default: auto)")
 
+
+    sub = subs.add_parser("overview", parents=[common],
+                          help="answer every entity's present state"
+                               " (read-only)")
+    sub.add_argument("--format", choices=("json", "md"), default="json",
+                     help="answer format: json answers the counts (the"
+                          " default), md writes the one-screen markdown")
 
     sub = subs.add_parser("confirm", parents=[common],
                           help="confirm decisions and checkpoints (human)")
@@ -3637,6 +3889,8 @@ def _run_command(args):
         )
         notice = result["redaction_count"] > 0
     elif args.command == "resume":
+        if args.budget is not None and args.format != "md":
+            raise _OptionError("invalid_option")
         result = resume_session(
             db,
             args.entity,
@@ -3652,6 +3906,8 @@ def _run_command(args):
             item["drift_status"] in _NOTICE_DRIFT
             for item in result["active_decisions"]
         )
+    elif args.command == "overview":
+        result = overview_db(db, limit=MAX_RECALL_ITEMS)
     elif args.command == "confirm":
         if args.all_proposed:
             if args.id:
@@ -4213,10 +4469,24 @@ def main(argv=None):
     if args.json:
         text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
         _write_out(text.encode("utf-8"))
-    elif args.command == "resume" and args.format == "md":
+    elif args.command == "overview" and args.format == "md":
         _write_out(
-            render_resume_md(result, _resolve_lang(args.lang)).encode("utf-8")
+            render_overview_md(result, _resolve_lang(args.lang)).encode(
+                "utf-8")
         )
+    elif args.command == "overview":
+        text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+        _write_out(text.encode("utf-8"))
+    elif args.command == "resume" and args.format == "md":
+        try:
+            text = render_resume_md(
+                result, _resolve_lang(args.lang),
+                budget=getattr(args, "budget", None),
+            )
+        except RecallError as exc:
+            _emit_error(exc.word)
+            return 2
+        _write_out(text.encode("utf-8"))
     elif args.command == "diagram":
         _write_out(result["text"].encode("utf-8"))
     else:

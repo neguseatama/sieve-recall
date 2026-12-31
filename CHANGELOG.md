@@ -1,3 +1,11 @@
+## [0.7.0] - 2026-12-31
+
+### Added
+
+- `resume --budget N` trims the markdown handoff to N code points (100–20000): the notice, the checkpoint and the drift rows always stay, the history and the decision rows leave the tails first until the answer fits, and one `(omitted: ...)` line names what left; a text the required part alone cannot fill answers `too_long`.
+- `overview` answers every entity's present state — the decisions, the proposed backlog, the open checkpoints and the latest open checkpoint per entity, in the name order — as JSON by default or as the one-screen Markdown with `--format md`; the operation reads only, so a missing memory answers `db_unusable` and is never created.
+
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

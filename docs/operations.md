@@ -75,7 +75,7 @@ answer = resume_session("./memory.db", "proj-1")
 | `list_decisions(db_path, *, entity, review, category, query, include_superseded, limit, offset, root)` | `{total, items[]}` — the decisions of every entity in the `LIST_ORDER` order (the descending id); every item carries the recall item fields plus `entity`, `source_client`, `created_at`; `total` counts every match, `limit` and `offset` cut the items only |
 | `save_checkpoint(db_path, entity, session_label, current_state, next_action, *, actor, source_client, root, prompt_note_path, pack_template_name, decision_ids, receipt_run_id, receipt_digest, out_dir, close_previous, now)` | `{status: saved, checkpoint_id, redaction_count, hidden_removed, prompt_sha256}` |
 | `resume_session(db_path, entity, session_label=None, *, root)` | `{status: found or empty, checkpoint, active_decisions[], notice}` — the checkpoint carries `id`, `session_label`, `review`, `current_state`, `next_action`, `prompt_note_path`, `prompt_drift_status`, `pack_template_name`, `receipt_run_id`, `receipt_digest` |
-| `render_resume_md(result, lang)` | the paste-ready Markdown string of one resume answer; a pure function of the answer and the language |
+| `render_resume_md(result, lang, *, budget=None)` | the paste-ready Markdown string of one resume answer; a pure function of the answer and the language. With `budget` (100 to 20000 code points) the text trims to the size the receiving place takes - the notice, the checkpoint and the drift rows always stay, the history and the decision rows leave the tails first, and one `(omitted: ...)` line names what left; a text the required part alone cannot fill raises `too_long` |
 | `get_decision(db_path, id, *, root)` | one decision as a list item plus `chain` (the replacement line, oldest id first, the decision itself inside) and `checkpoints` (the ids of the checkpoints that carry it); a missing id raises `not_found` |
 | `get_checkpoint(db_path, id, *, root)` | one checkpoint with `decision_ids` (ascending) and `prompt_drift_status`; a missing id raises `not_found` |
 | `export_markdown(db_path, out, *, root, include_proposed, lang)` | `{status: exported, files[], decisions, checkpoints}` — the Markdown files written into `out`; `decisions` answers the records the export lists |
@@ -88,6 +88,8 @@ answer = resume_session("./memory.db", "proj-1")
 | `audit_drift(db_path, *, root)` | `{counts, records, items[]}` — `counts` carries all five drift states, `records` the number of the records (decisions and checkpoints), `items` the linked records ascending by id with `kind` (`decision` or `checkpoint`), `id`, `entity` and `drift_status` |
 | `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
 | `render_diagram_text(db_path, entity, kind, *, confirmed_only, limit, root)` | `{kind, entity, decisions, checkpoints, edges or dates, truncated, text}` — one entity's records as Mermaid text (`flow` or `timeline`); read-only, so a missing memory answers `db_unusable` and an empty filtered answer answers `not_found` |
+| `overview_db(db_path, *, limit=100)` | `{entities[], total, truncated}` — one row per entity in the name order with `entity`, `decisions`, `proposed` (the proposed decisions and checkpoints together), `open_checkpoints` and `latest_open` (the id, the session label and the next action of the open checkpoint with the largest id, or `null`); read-only, so a missing memory answers `db_unusable`, and the rows ride the `MAX_RECALL_ITEMS` cap that `truncated` reports |
+| `render_overview_md(result, lang)` | the one-screen Markdown string of one overview answer; a pure function of the answer and the language |
 | `backup_db(db_path, out_file)` | `{status: backed_up, integrity, decisions, checkpoints}` — the copy is one new file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed` |
 | `check_db(db_path)` | `{integrity, user_version, decisions, checkpoints}` — a read-only report of one database |
 | `dump_db(db_path, out_file)` | `{status: dumped, decisions, checkpoints, sha256}` — every record of the database in one new JSON file; an existing target answers `out_exists`, the database file and its folder answer `path_not_allowed`, and two dumps of one database answer the same bytes |
@@ -116,6 +118,17 @@ bullet; the answer carries at most `MAX_RECALL_ITEMS` decisions and
 never names an absolute path. The CLI answers the same bytes through
 `resume --format md`.
 
+With `budget`, the markdown trims to the given count of code points
+(100 to 20000, the constants `RESUME_BUDGET_MIN` and
+`RESUME_BUDGET_MAX`): the notice, the checkpoint and the drift rows
+always stay, and the other items leave one at a time in the documented
+order - the history (the oldest first), then the proposed decisions
+and the confirmed ones (the list tails first) - until the answer fits.
+A section whose items all left rides its heading gone. When something
+left, one empty line and one `(omitted: ...)` line ride the tail, and
+the line counts toward the budget. The plain call keeps the 0.6.0
+bytes.
+
 `export_markdown(db_path, out, *, root, include_proposed, lang)` writes
 the records out as Markdown files:
 
@@ -142,6 +155,23 @@ is renamed into place at the end, so the export is all-or-nothing, and
 the database is only read. The same database answers the same bytes.
 The entity names match the entity form, so they ride the file names
 unchanged.
+
+## The overview
+
+`overview_db(db_path, *, limit=100)` answers every entity's present
+state in one read-only run: one row per entity in the name order, with
+the decision count, the proposed backlog (the same counting the doctor
+rides), the open checkpoint count and the latest open checkpoint. The
+`total` names the whole entity count and `truncated` reports the
+`MAX_RECALL_ITEMS` cap. A memory file that does not exist answers
+`db_unusable` and is never created. `render_overview_md(result, lang)`
+shapes the answer into the one-screen Markdown: the same notice the
+resume rides, then one line per entity - the open checkpoint's label
+and next action when one is open (`no open checkpoint` when none is),
+with the proposed count beside the line. The label and the next action
+ride one line each, the whitespace runs collapsed, cut at 40 code
+points plus one ellipsis. The CLI answers the same bytes through
+`overview` (JSON by default, `--format md` for the Markdown).
 
 ## The diagram text
 
@@ -191,6 +221,8 @@ sieve-recall checkpoint ENTITY SESSION_LABEL CURRENT_STATE NEXT_ACTION
                         [--decision-ids 1,2,3] [--receipt-run-id ID]
                         [--receipt-digest DIGEST] [--close-previous]
 sieve-recall resume     ENTITY [SESSION_LABEL] [--format json|md]
+                        [--budget N] [--history N]
+sieve-recall overview   [--format json|md]
 sieve-recall diagram    ENTITY --kind flow|timeline [--confirmed-only]
                         [--limit N]
 sieve-recall confirm    ID [ID ...] | --all-proposed [--entity ENTITY]
