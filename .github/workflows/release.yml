@@ -79,6 +79,12 @@ jobs:
           cp tests/test_031.py "$RUNNER_TEMP/wheel-drift/test_031.py"
           cd "$RUNNER_TEMP/wheel-drift"
           "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_031.py" -v
+      - name: wheel feature check (the search commands run from the installed wheel)
+        run: |
+          mkdir "$RUNNER_TEMP/wheel-search"
+          cp tests/test_032.py "$RUNNER_TEMP/wheel-search/test_032.py"
+          cd "$RUNNER_TEMP/wheel-search"
+          "$GITHUB_WORKSPACE/.fresh-venv/bin/python" -I -m unittest discover -s . -p "test_032.py" -v
       - name: verify version matches artifact filenames (also on rehearsal)
         run: |
           python tools/check_release_version.py \

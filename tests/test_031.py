@@ -437,13 +437,16 @@ class T31_ExistingBytes(unittest.TestCase):
         self.assertEqual(len(removed), 2, removed)
         for line in removed:
             self.assertIn("prune,audit", line, line)
-        # everything the new help adds names the two commands: the
-        # two command lines, their wrapped continuations and the two
-        # command-list braces
+        # everything the new help adds names the two commands of
+        # this release and the two of the next one (the wrapped
+        # continuations included)
         for line in added:
             self.assertTrue(
                 "relink" in line or "refresh" in line
-                or line.strip() == "run unless --apply)",
+                or "find" in line or "where" in line
+                or line.strip() in ("run unless --apply)",
+                                    "(read-only)",
+                                    "drift words (read-only)"),
                 line)
 
 

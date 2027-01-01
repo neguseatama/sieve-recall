@@ -67,9 +67,9 @@ the dump passed.
 
 The CLI rides the same operations: `sieve-recall remember | recall |
 checkpoint | resume | confirm | forget | close | reopen | checkpoints |
-entities | doctor | prune | relink | refresh | diagram | export | backup |
-check | dump | import | rename-entity | forget-entity`. Exit codes:
-0 = ok, 1 = notice (a
+entities | doctor | prune | relink | refresh | find | where | diagram |
+export | backup | check | dump | import | rename-entity |
+forget-entity`. Exit codes: 0 = ok, 1 = notice (a
 write was masked, or a read saw `modified`, `missing` or `unverified`
 drift, or the doctor answered findings), 2 = error.
 
@@ -100,7 +100,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -2202,6 +2202,191 @@ def list_entities(db):
     }
 
 
+# ---------------------------------------------------------------------------
+# 0.10.0: find and where (the text search and the note's records)
+
+
+FIND_MATCH_FIELDS = ("summary", "reason", "session_label",
+                     "current_state", "next_action")
+FIND_LIMIT_DEFAULT = 50
+FIND_LIMIT_MAX = 100
+
+
+def find_records(db, text, *, entity=None, kind=None,
+                 include_superseded=False, limit=FIND_LIMIT_DEFAULT):
+    """Search the decisions and the checkpoints for one text
+    (read-only; 0.10.0).
+
+    The match is the casefolded substring over the decisions'
+    `summary` and `reason` and the checkpoints' `session_label`,
+    `current_state` and `next_action`; the text rides stripped and at
+    least one character long (a blank text is a programming error; the
+    command line answers its own word).  The filters narrow the
+    answer: one entity (the same check the list rides), one kind, and
+    the replaced decisions unless `include_superseded` keeps them.
+    The items sort by the creation stamp newest first, the decisions
+    before the checkpoints at the same stamp, then the larger id
+    first.  The items carry the closed fields only - the kind, the id,
+    the entity, the category or the checkpoint status, the review, the
+    title (the summary or the session label), the matched field names
+    in the closed order and the creation stamp - no body text rides.
+    `total` counts every match before the `limit` cuts the items, and
+    `truncated` reports the cut.  A memory file that does not exist
+    answers `db_unusable` and is never created."""
+    if not isinstance(text, str) or not text.strip():
+        raise TypeError("text must be a non-blank string")
+    if kind is not None and kind not in ("decision", "checkpoint"):
+        raise TypeError("kind must be decision or checkpoint")
+    if entity is not None:
+        _check_entity(entity)
+    limit = int(limit)
+    if limit < 1 or limit > FIND_LIMIT_MAX:
+        raise TypeError("limit must be between 1 and %d" % FIND_LIMIT_MAX)
+    needle = text.strip().casefold()
+    conn = _connect_readonly(db)
+    try:
+        where = []
+        params = []
+        if entity is not None:
+            where.append("entity = ?")
+            params.append(entity)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        # the replaced decisions ride out of the decisions query only:
+        # the condition names the decisions table, so it never rides
+        # the checkpoints query
+        clause_d = clause
+        if not include_superseded:
+            parts = where + [
+                "id NOT IN (SELECT supersedes_id FROM decisions"
+                " WHERE supersedes_id IS NOT NULL)"
+            ]
+            clause_d = " WHERE " + " AND ".join(parts)
+        items = []
+        if kind in (None, "decision"):
+            for row in conn.execute(
+                "SELECT id, entity, category, summary, reason, review,"
+                f" created_at FROM decisions{clause_d}",
+                params,
+            ):
+                matched = [name for name, value in
+                           (("summary", row[3]), ("reason", row[4]))
+                           if needle in value.casefold()]
+                if matched:
+                    items.append({
+                        "kind": "decision",
+                        "id": row[0],
+                        "entity": row[1],
+                        "category": row[2],
+                        "review": row[5],
+                        "title": row[3],
+                        "matched": matched,
+                        "created_at": row[6],
+                        "_rank": (0, -row[0]),
+                    })
+        if kind in (None, "checkpoint"):
+            for row in conn.execute(
+                "SELECT id, entity, session_label, current_state,"
+                f" next_action, status, created_at FROM checkpoints{clause}",
+                params,
+            ):
+                matched = [name for name, value in
+                           (("session_label", row[2]),
+                            ("current_state", row[3]),
+                            ("next_action", row[4]))
+                           if needle in value.casefold()]
+                if matched:
+                    items.append({
+                        "kind": "checkpoint",
+                        "id": row[0],
+                        "entity": row[1],
+                        "status": row[5],
+                        "title": row[2],
+                        "matched": matched,
+                        "created_at": row[6],
+                        "_rank": (1, -row[0]),
+                    })
+    finally:
+        conn.close()
+    # the stable sorts stack the secondary key (the kind before the id
+    # at the same stamp) under the primary one (the stamp, newest
+    # first)
+    items.sort(key=lambda item: item["_rank"])
+    items.sort(key=lambda item: item["created_at"], reverse=True)
+    total = len(items)
+    return {
+        "query": text.strip(),
+        "total": total,
+        "truncated": total > limit,
+        "items": [{key: item[key] for key in item if key != "_rank"}
+                  for item in items[:limit]],
+    }
+
+
+def where_note(db, note, *, root):
+    """Answer every record that stands on one note (read-only;
+    0.10.0).
+
+    The note rides the same relative path form the note links carry
+    (outside the root answers `path_not_allowed`); the file itself may
+    be gone - the records still answer with the drift word the note
+    rides now (`missing` included), observed against `root`.  The
+    replaced decisions ride the answer too (the same counting the
+    audit runs), the ids ascending, with the `superseded` mark.  The
+    answer carries the note, the decisions, the checkpoints and the
+    drift counts of the answered records (the unlinked state never
+    rides, the records here all carry a link).  A memory file that
+    does not exist answers `db_unusable` and is never created."""
+    if root is None:
+        raise RecallError("path_not_allowed")
+    _check_read_path(db, root)
+    note = _check_note_form(root, note)
+    if note is None:
+        raise RecallError("path_not_allowed")
+    counts = {"fresh": 0, "modified": 0, "missing": 0, "unverified": 0}
+    conn = _connect_readonly(db)
+    try:
+        replaced = {row[0] for row in conn.execute(
+            "SELECT supersedes_id FROM decisions"
+            " WHERE supersedes_id IS NOT NULL")}
+        decisions = []
+        for row in conn.execute(
+            "SELECT id, entity, category, review, root_id,"
+            " note_sha256, supersedes_id FROM decisions"
+            " WHERE note_rel_path = ? ORDER BY id",
+            (note,),
+        ):
+            state = _drift_status(root, row[4], note, row[5])
+            counts[state] += 1
+            decisions.append({
+                "id": row[0],
+                "entity": row[1],
+                "category": row[2],
+                "review": row[3],
+                "superseded": row[0] in replaced,
+                "drift_status": state,
+            })
+        checkpoints = []
+        for row in conn.execute(
+            "SELECT id, entity, session_label, status, root_id,"
+            " prompt_note_sha256 FROM checkpoints"
+            " WHERE prompt_note_path = ? ORDER BY id",
+            (note,),
+        ):
+            state = _drift_status(root, row[4], note, row[5])
+            counts[state] += 1
+            checkpoints.append({
+                "id": row[0],
+                "entity": row[1],
+                "session_label": row[2],
+                "status": row[3],
+                "drift_status": state,
+            })
+    finally:
+        conn.close()
+    return {"note": note, "decisions": decisions,
+            "checkpoints": checkpoints, "counts": counts}
+
+
 def audit_drift(db, *, root=None):
     """Count every record by its drift word, across both tables.
 
@@ -4242,6 +4427,22 @@ def build_argparser():
     sub.add_argument("--note", required=True, metavar="PATH")
     sub.add_argument("--apply", action="store_true")
 
+    sub = subs.add_parser("find", parents=[common],
+                          help="search the decisions and the checkpoints"
+                               " for one text (read-only)")
+    sub.add_argument("text", nargs="?", default=None, metavar="TEXT")
+    sub.add_argument("--entity", default=None, metavar="ENTITY")
+    sub.add_argument("--kind", default=None,
+                     metavar="decision|checkpoint")
+    sub.add_argument("--include-superseded", action="store_true")
+    sub.add_argument("--limit", type=int, default=None, metavar="1-100")
+
+    sub = subs.add_parser("where", parents=[common],
+                          help="answer the records that stand on one"
+                               " note, with their drift words"
+                               " (read-only)")
+    sub.add_argument("note", nargs="?", default=None, metavar="NOTE")
+
     sub = subs.add_parser("audit", parents=[common],
                           help="count every record by its drift word")
     sub = subs.add_parser("stats", parents=[common],
@@ -4574,6 +4775,34 @@ def _run_command(args):
             note=args.note,
             apply=bool(args.apply),
         )
+    elif args.command == "find":
+        if args.text is None or not args.text.strip():
+            raise _OptionError("invalid_option")
+        if args.limit is not None and not (
+                1 <= args.limit <= FIND_LIMIT_MAX):
+            raise _OptionError("invalid_option")
+        if args.kind is not None and args.kind not in (
+                "decision", "checkpoint"):
+            raise _OptionError("invalid_option")
+        result = find_records(
+            db,
+            args.text,
+            entity=args.entity,
+            kind=args.kind,
+            include_superseded=bool(args.include_superseded),
+            limit=(FIND_LIMIT_DEFAULT if args.limit is None
+                   else args.limit),
+        )
+    elif args.command == "where":
+        if args.root is None:
+            raise _OptionError("invalid_option")
+        if args.note is None:
+            raise _OptionError("invalid_option")
+        result = where_note(db, args.note, root=args.root)
+        notice = any(
+            row["drift_status"] in _NOTICE_DRIFT
+            for row in result["decisions"] + result["checkpoints"]
+        )
     elif args.command == "export":
         result = export_markdown(
             db,
@@ -4627,6 +4856,41 @@ def _human_text(command, result, lang):
             lines.append(
                 f"#{item['id']} [{item['category']}/{item['review']}]"
                 f" drift:{item['drift_status']} {item['summary']}\n"
+            )
+        return "".join(lines)
+    if command == "find":
+        ja = lang == "ja"
+        header = (
+            f"記録 {result['total']} 件\n" if ja
+            else f"records {result['total']}\n"
+        )
+        lines = [header]
+        for item in result["items"]:
+            matched = "(" + ", ".join(item["matched"]) + ")"
+            if item["kind"] == "decision":
+                lines.append(
+                    f"#{item['id']} [{item['entity']}/{item['category']}/"
+                    f"{item['review']}] {matched} "
+                    f"{_md_one_line(item['title'])}\n"
+                )
+            else:
+                lines.append(
+                    f"#{item['id']} {item['entity']}/{item['title']}"
+                    f" {item['status']} {matched}\n"
+                )
+        return "".join(lines)
+    if command == "where":
+        lines = []
+        for item in result["decisions"]:
+            lines.append(
+                f"#{item['id']} [{item['entity']}/{item['category']}/"
+                f"{item['review']}] drift:{item['drift_status']}\n"
+            )
+        for item in result["checkpoints"]:
+            lines.append(
+                f"#{item['id']} {item['entity']}/"
+                f"{item['session_label']} {item['status']}"
+                f" drift:{item['drift_status']}\n"
             )
         return "".join(lines)
     if command == "list":
