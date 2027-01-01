@@ -1,4 +1,4 @@
-# Sieve Recall v0.8.0
+# Sieve Recall v0.9.0
 
 English | [日本語](https://github.com/neguseatama/sieve-recall/blob/main/README.ja.md)
 
@@ -22,9 +22,16 @@ the names of the projects. `doctor` answers the memory's health
 findings in one run - the proposed backlog, the open checkpoints past
 the cap, the duplicate summaries and the drifted notes - and `prune`
 deletes the replaced decisions and the closed checkpoints that predate
-a date (a dry run by default, a human-only operation). `resume
---history N` attaches the past checkpoints of the same entity to the
-handoff, so the next session sees where the work came from. `doctor` answers the memory's health
+a date (a dry run by default, a human-only operation). The drift
+repairs ride `relink` and `refresh`: `relink` rebinds the note links
+of the moved notes - by hand from a path pair, or, with `--auto`, by
+finding the one file under the vault whose content still matches the
+recorded digest - and `refresh` accepts one edited note as the new
+basis of its records; both answer JSON as a dry run by default and
+`--apply` writes all or nothing, and the notes themselves never
+change. `resume --history N` attaches the past checkpoints of the same
+entity to the handoff, so the next session sees where the work came
+from. `doctor` answers the memory's health
 findings in one run - the proposed backlog, the open checkpoints past
 the cap, the duplicate summaries and the drifted notes - and `prune`
 deletes the replaced decisions and the closed checkpoints that predate
@@ -221,6 +228,60 @@ Since: 2026-12-01
 
 - decision #1 goal: Keep the parser single-pass [confirmed] 2026-12-01
 - checkpoint #1 day-1: Parser done / next: Wire the CLI [confirmed] 2026-12-01
+```
+
+## Moving and edited notes
+
+`audit` answers `modified` when a linked note changed and `missing`
+when it is gone. `relink` rebinds the links of the moved notes: the
+`FROM TO` form rebinds every record linked to `FROM` to `TO`, and
+`--auto` finds every missing note by its content - the one file under
+the vault whose bytes still hash to the recorded digest, with the
+links that match nothing or match two or more files riding the answer
+unmatched. `refresh --note PATH` accepts one edited note as the new
+basis of its records. Both commands are human-only, answer JSON as a
+dry run by default, write all or nothing with `--apply`, and the notes
+themselves never change - the basis digest stays with `relink`, so a
+rebound link answers `fresh` when the moved file carries the recorded
+content.
+
+```console
+$ sieve-recall relink --auto --root ./vault --db ./memory.db
+{
+  "mode": "dry_run",
+  "moves": [
+    {
+      "from": "c.md",
+      "to": "sub/c2.md",
+      "decisions": [
+        3
+      ],
+      "checkpoints": [
+        1
+      ]
+    }
+  ],
+  "unmatched": [
+    {
+      "path": "d.md",
+      "candidates": 0,
+      "decisions": [
+        4
+      ],
+      "checkpoints": []
+    }
+  ],
+  "after": {
+    "fresh": 3,
+    "modified": 1,
+    "missing": 1,
+    "unlinked": 0,
+    "unverified": 0
+  }
+}
+
+$ sieve-recall relink --auto --root ./vault --db ./memory.db --apply
+$ sieve-recall refresh --note b.md --root ./vault --db ./memory.db --apply
 ```
 
 ## The records as a diagram

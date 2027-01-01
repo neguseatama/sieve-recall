@@ -51,7 +51,11 @@ symbolic link element) that resolves inside the root and names an
 existing file. The digest of the note bytes rides the record. Recall,
 resume, list and show answer the drift word of every link (`fresh`,
 `modified`, `missing`, `unlinked`, `unverified`), and `audit` answers
-the drift word of every record of the database in one run.
+the drift word of every record of the database in one run. `relink`
+rebinds the links of the moved notes (by hand from a path pair, or by
+content with `--auto`), and `refresh` accepts one edited note as the
+new basis of its records; both are human-only, dry-run by default, and
+both answer the audit counts after the planned repair.
 
 ## Library
 
@@ -88,6 +92,8 @@ answer = resume_session("./memory.db", "proj-1")
 | `audit_drift(db_path, *, root)` | `{counts, records, items[]}` — `counts` carries all five drift states, `records` the number of the records (decisions and checkpoints), `items` the linked records ascending by id with `kind` (`decision` or `checkpoint`), `id`, `entity` and `drift_status` |
 | `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
 | `render_diagram_text(db_path, entity, kind, *, confirmed_only, limit, root)` | `{kind, entity, decisions, checkpoints, edges or dates, truncated, text}` — one entity's records as Mermaid text (`flow` or `timeline`); read-only, so a missing memory answers `db_unusable` and an empty filtered answer answers `not_found` |
+| `relink_notes(db_path, *, root, actor, from_path=None, to_path=None, auto=False, apply=False)` | `{mode, moves[], unmatched[], after}` — human-only; `from_path`/`to_path` rebind every record linked to the old path, `auto=True` rebinds every missing link to the one file whose content still matches the recorded basis digest (the walk skips the dot-named folders and the symbolic links) and rides the rest in `unmatched` with their candidate counts; the basis digest stays, so a rebound link answers `fresh` or `modified` by the new note's content; the dry run writes nothing, `apply=True` writes every link at once or nothing; a path outside the root raises `path_not_allowed`, a missing note or an unlinked old path `target_not_found` |
+| `refresh_note(db_path, *, root, actor, note, apply=False)` | `{mode, note, decisions[], checkpoints[], after}` — human-only; every record bound to the note whose drift word answers `modified` takes the note's present digest as the basis, the `fresh` ones stay, and an empty answer rides the present counts; the dry run writes nothing, `apply=True` writes every digest at once or nothing |
 | `overview_db(db_path, *, limit=100)` | `{entities[], total, truncated}` — one row per entity in the name order with `entity`, `decisions`, `proposed` (the proposed decisions and checkpoints together), `open_checkpoints` and `latest_open` (the id, the session label and the next action of the open checkpoint with the largest id, or `null`); read-only, so a missing memory answers `db_unusable`, and the rows ride the `MAX_RECALL_ITEMS` cap that `truncated` reports |
 | `changes_since(db_path, *, entity, since_date, since_checkpoint, limit=100)` | `{since, entities[], counts, truncated}` — the records created since one point (exactly one of `since_date` (`YYYY-MM-DD`, the day's midnight included) and `since_checkpoint` (strictly after)); the decisions and the checkpoints of one entity or every entity ride the `list` and the `checkpoints` items with `created_at` beside them, the entities in the name order, the rows ascending inside. The newest `limit` records (1 to 200) stay, `truncated` reports the rest and `counts` names the whole count; read-only, so a missing memory answers `db_unusable` |
 | `render_changes_md(result, lang)` | the one-screen Markdown string of one changes answer; a pure function of the answer and the language |
@@ -264,6 +270,8 @@ sieve-recall forget     ID
 sieve-recall close      ID
 sieve-recall reopen     ID
 sieve-recall checkpoints [ENTITY] [--status open|closed]
+sieve-recall relink     FROM TO | --auto --root PATH [--apply]
+sieve-recall refresh    --note PATH --root PATH [--apply]
 sieve-recall audit      [--root PATH]
 sieve-recall stats
 sieve-recall entities

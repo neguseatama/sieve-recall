@@ -1,3 +1,11 @@
+## [0.9.0] - 2027-01-01
+
+### Added
+
+- `relink` rebinds the note links of the moved notes: `FROM TO` rebinds every record linked to `FROM` by hand, and `--auto` finds the one file under the vault whose content still matches the recorded basis digest, with the links that match nothing or match two or more files riding the answer unmatched and their candidate counts.
+- `refresh --note PATH` accepts one edited note as the new basis of its records (the `modified` ones only); both commands are human-only, answer JSON as a dry run by default with the audit counts after the planned repair, and `--apply` writes all or nothing - the notes themselves never change.
+
+
 ## [0.8.0] - 2026-12-31
 
 ### Added

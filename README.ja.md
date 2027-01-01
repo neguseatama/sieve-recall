@@ -1,4 +1,4 @@
-# Sieve Recall v0.8.0
+# Sieve Recall v0.9.0
 
 [English](https://github.com/neguseatama/sieve-recall/blob/main/README.md) | 日本語
 
@@ -21,9 +21,15 @@ AI の仕事の設計判断・前提・到達点を、ローカルの 1 つの S
 答えます（承認待ちの記録、上限を超えて開いているチェックポイント、
 要約の重複、書き換わったノート）。`prune` はある日付より前の、置き換え
 済みの判断と閉じたチェックポイントを消します（既定は試走、人だけの
-操作です）。`resume --history N` は同じエンティティの過去の
-チェックポイントを引き継ぎに付けるので、次のセッションは作業がどこから
-来たかを見られます。`diagram` は 1 つのエンティティの記録を Mermaid の
+操作です）。動いたノートや編集したノートの結びつきは、`relink` と
+`refresh` で直せます。`relink` はノートの結びつき先を付け替えます
+（`FROM TO` で手で、`--auto` なら記録済みのダイジェストと同じ中身の
+ファイルがただ 1 つある場所を探して）。`refresh --note PATH` は、編集後の
+ノートを新しい基準として受け入れます。どちらも人だけの操作で、既定は
+試走（JSON）で、`--apply` で初めて全部書くか何も書かないかのどちらか。
+ノートの原本は 1 バイトも変わりません。`resume --history N` は同じ
+エンティティの過去のチェックポイントを引き継ぎに付けるので、次の
+セッションは作業がどこから来たかを見られます。`diagram` は 1 つのエンティティの記録を Mermaid の
 テキストに整えます。置き換えの連なりとチェックポイントの結びつきは
 流れ図に、同じ記録は日付ごとの年表になります。ノートアプリがそのまま
 描けます。`resume --format md --budget N` は引き継ぎの文を、貼り付ける
@@ -177,6 +183,60 @@ $ sieve-recall changes --since 2026-12-01 --db ./memory.db \
 
 - 判断 #1 goal: Keep the parser single-pass [確認済み] 2026-12-01
 - 到達点 #1 day-1: Parser done / 次: Wire the CLI [確認済み] 2026-12-01
+```
+
+## 動いたノートと編集したノート
+
+`audit` は、結びついたノートが変われば `modified` を、消えれば
+`missing` を答えます。`relink` はノートの結びつき先を付け替えます。
+`FROM TO` の形は `FROM` に結びつく記録をすべて `TO` へ付け替え、
+`--auto` は消えたノートを中身で探します（root の下で記録済みの
+ダイジェストと同じバイトのファイルがただ 1 つあるところ。あてが
+ないか 2 つ以上ある結びつきは、候補の数と一緒に `unmatched` に乗ります）。
+`refresh --note PATH` は、編集後のノートをその記録の新しい基準として
+受け入れます。どちらも人だけの操作で、既定は試走の JSON で、
+`--apply` で全部書くか何も書かないか。ノートの原本は 1 バイトも
+変わりません。`relink` は基準のダイジェストを変えないので、付け替えた
+結びつきは、動いた先のファイルが記録済みの中身を持っていれば `fresh` と
+答えます。
+
+```console
+$ sieve-recall relink --auto --root ./vault --db ./memory.db
+{
+  "mode": "dry_run",
+  "moves": [
+    {
+      "from": "c.md",
+      "to": "sub/c2.md",
+      "decisions": [
+        3
+      ],
+      "checkpoints": [
+        1
+      ]
+    }
+  ],
+  "unmatched": [
+    {
+      "path": "d.md",
+      "candidates": 0,
+      "decisions": [
+        4
+      ],
+      "checkpoints": []
+    }
+  ],
+  "after": {
+    "fresh": 3,
+    "modified": 1,
+    "missing": 1,
+    "unlinked": 0,
+    "unverified": 0
+  }
+}
+
+$ sieve-recall relink --auto --root ./vault --db ./memory.db --apply
+$ sieve-recall refresh --note b.md --root ./vault --db ./memory.db --apply
 ```
 
 ## 記録を図にして Notes で描く
