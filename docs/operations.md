@@ -55,7 +55,9 @@ the drift word of every record of the database in one run. `relink`
 rebinds the links of the moved notes (by hand from a path pair, or by
 content with `--auto`), and `refresh` accepts one edited note as the
 new basis of its records; both are human-only, dry-run by default, and
-both answer the audit counts after the planned repair.
+both answer the audit counts after the planned repair. `where` answers
+the records that stand on one note with their drift words (the
+replaced decisions included, the same counting the audit runs).
 
 ## Library
 
@@ -89,6 +91,8 @@ answer = resume_session("./memory.db", "proj-1")
 | `set_checkpoint_status(db_path, id, status, *, actor)` | `{status: open or closed, checkpoint_id}` |
 | `list_checkpoints(db_path, entity=None, status=None, *, offset=0)` | `{checkpoints[]}` in descending id order; `offset` skips the newest items |
 | `list_entities(db_path)` | `{entities[]}` — the entity names with their record counts |
+| `find_records(db_path, text, *, entity=None, kind=None, include_superseded=False, limit=50)` | `{query, total, truncated, items[]}` — the decisions and the checkpoints whose summary, reason, session label, state or next action carries the text (the casefolded substring), with the matched field names in the closed order, the kind, the id, the entity, the category or the status, the review, the title and the creation stamp per item (no body text rides); the items sort by the creation stamp newest first with the decisions before the checkpoints at the same stamp and the larger id first; the replaced decisions stay out unless `include_superseded` keeps them; `total` counts every match before `limit` (1 to 100) cuts the items; read-only, so a missing memory raises `db_unusable` |
+| `where_note(db_path, note, *, root)` | `{note, decisions[], checkpoints[], counts}` — every record standing on one note (the replaced decisions included), ascending by id, each with the drift word the note rides now (`missing` included; a note outside the root raises `path_not_allowed`); the counts carry the four drift states of the answered records; read-only, so a missing memory raises `db_unusable` |
 | `audit_drift(db_path, *, root)` | `{counts, records, items[]}` — `counts` carries all five drift states, `records` the number of the records (decisions and checkpoints), `items` the linked records ascending by id with `kind` (`decision` or `checkpoint`), `id`, `entity` and `drift_status` |
 | `stats(db_path)` | `{decisions: {total, review, category}, checkpoints: {total, status}, entities}` — every vocabulary key rides the answer, also at zero |
 | `render_diagram_text(db_path, entity, kind, *, confirmed_only, limit, root)` | `{kind, entity, decisions, checkpoints, edges or dates, truncated, text}` — one entity's records as Mermaid text (`flow` or `timeline`); read-only, so a missing memory answers `db_unusable` and an empty filtered answer answers `not_found` |
@@ -272,6 +276,9 @@ sieve-recall reopen     ID
 sieve-recall checkpoints [ENTITY] [--status open|closed]
 sieve-recall relink     FROM TO | --auto --root PATH [--apply]
 sieve-recall refresh    --note PATH --root PATH [--apply]
+sieve-recall find       TEXT [--entity ENTITY] [--kind decision|checkpoint]
+                        [--include-superseded] [--limit 1-100]
+sieve-recall where      NOTE --root PATH
 sieve-recall audit      [--root PATH]
 sieve-recall stats
 sieve-recall entities

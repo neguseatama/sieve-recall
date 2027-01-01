@@ -1,4 +1,4 @@
-# Sieve Recall v0.9.0
+# Sieve Recall v0.10.0
 
 English | [日本語](https://github.com/neguseatama/sieve-recall/blob/main/README.ja.md)
 
@@ -29,8 +29,13 @@ finding the one file under the vault whose content still matches the
 recorded digest - and `refresh` accepts one edited note as the new
 basis of its records; both answer JSON as a dry run by default and
 `--apply` writes all or nothing, and the notes themselves never
-change. `resume --history N` attaches the past checkpoints of the same
-entity to the handoff, so the next session sees where the work came
+change. The search rides `find` and `where`: `find` answers the
+decisions and the checkpoints that carry one text (the summaries, the
+reasons, the session labels, the states and the next actions), and
+`where` answers the records that stand on one note with their drift
+words - what a note edit would touch, before you edit it. `resume
+--history N` attaches the past checkpoints of the same entity to the
+handoff, so the next session sees where the work came
 from. `doctor` answers the memory's health
 findings in one run - the proposed backlog, the open checkpoints past
 the cap, the duplicate summaries and the drifted notes - and `prune`
@@ -282,6 +287,38 @@ $ sieve-recall relink --auto --root ./vault --db ./memory.db
 
 $ sieve-recall relink --auto --root ./vault --db ./memory.db --apply
 $ sieve-recall refresh --note b.md --root ./vault --db ./memory.db --apply
+```
+
+## Searching the records
+
+`find TEXT` answers the decisions and the checkpoints that carry one
+text (case-insensitive): the decision summaries and reasons, the
+checkpoint session labels, states and next actions. The items carry
+the kind, the id, the entity, the category or the status, the title
+and the names of the fields that matched - the body texts stay out -
+with the whole count beside the cut, and `--entity`, `--kind`,
+`--include-superseded` and `--limit` narrow the answer.
+
+```console
+$ sieve-recall find alpha --db ./memory.db
+records 4
+#5 [doc/implementation/confirmed] (reason) 方針 Beta
+#4 [doc/learning/confirmed] (reason) 学び
+#1 doc/s1 open (current_state)
+#3 [lib/caveat/proposed] (summary) 注意 ALPHA
+```
+
+## The records of one note
+
+`where NOTE --root ./vault` answers the decisions and the checkpoints
+that stand on one note - the replaced ones included - each with the
+drift word the note rides now, and the counts beside. The note edit
+shows what it would touch before it happens.
+
+```console
+$ sieve-recall where b.md --root ./vault --db ./memory.db
+#2 [doc/implementation/confirmed] drift:modified
+#5 [doc/implementation/confirmed] drift:modified
 ```
 
 ## The records as a diagram

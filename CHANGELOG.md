@@ -1,3 +1,11 @@
+## [0.10.0] - 2027-01-01
+
+### Added
+
+- `find TEXT` answers the decisions and the checkpoints that carry one text across the entities (the casefolded substring over the summaries, the reasons, the session labels, the states and the next actions), the items carrying the kind, the id, the entity, the category or the status, the title and the matched field names only, with the whole count beside the cut and `--entity`, `--kind`, `--include-superseded` and `--limit` narrowing the answer.
+- `where NOTE --root PATH` answers the decisions and the checkpoints that stand on one note - the replaced ones included, ascending by id - each with the drift word the note rides now and the counts beside; both commands read only, so the database is never written and a missing memory answers `db_unusable`.
+
+
 ## [0.9.0] - 2027-01-01
 
 ### Added

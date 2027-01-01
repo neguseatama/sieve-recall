@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sieve-recall"
-version = "0.9.0"
+version = "0.10.0"
 description = "Local memory for AI work: design decisions and session checkpoints in one SQLite database, with human review and note drift observation"
 readme = "README.md"
 authors = [{ name = "Kai IWASAKI" }]

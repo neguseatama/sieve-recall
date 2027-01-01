@@ -1,4 +1,4 @@
-# Sieve Recall v0.9.0
+# Sieve Recall v0.10.0
 
 [English](https://github.com/neguseatama/sieve-recall/blob/main/README.md) | 日本語
 
@@ -237,6 +237,35 @@ $ sieve-recall relink --auto --root ./vault --db ./memory.db
 
 $ sieve-recall relink --auto --root ./vault --db ./memory.db --apply
 $ sieve-recall refresh --note b.md --root ./vault --db ./memory.db --apply
+```
+
+## 記録を探す
+
+`find TEXT` は、大文字小文字を区別せず、判断の要約と理由・到達点の
+作業名と現状と次の手から、言葉に当たる記録を答えます。項目は種類・
+番号・実体・区分か状態・題と、当たった欄の名前だけを運び（本文は出ません）、
+全体の件数が切る前の数で隣に乗ります。`--entity`・`--kind`・
+`--include-superseded`・`--limit` で絞れます。
+
+```console
+$ sieve-recall find alpha --db ./memory.db
+records 4
+#5 [doc/implementation/confirmed] (reason) 方針 Beta
+#4 [doc/learning/confirmed] (reason) 学び
+#1 doc/s1 open (current_state)
+#3 [lib/caveat/proposed] (summary) 注意 ALPHA
+```
+
+## あるノートの記録
+
+`where NOTE --root ./vault` は、そのノートを根拠にする判断と到達点を、
+置き換えられたものも含めて、今の観測の語つきで答え、件数を隣に乗せます。
+ノートを直す前に、何が触れられるかが分かります。
+
+```console
+$ sieve-recall where b.md --root ./vault --db ./memory.db
+#2 [doc/implementation/confirmed] drift:modified
+#5 [doc/implementation/confirmed] drift:modified
 ```
 
 ## 記録を図にして Notes で描く
