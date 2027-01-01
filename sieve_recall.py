@@ -46,6 +46,13 @@ with a word from ERROR_WORDS):
 - prune_db(...)          : human-only; delete the replaced decisions
                            and the closed checkpoints that predate a
                            date (a dry run by default).
+- relink_notes(...)      : human-only; rebind the note links of the
+                           moved notes (a dry run by default; `--auto`
+                           finds the moved note by its content, the
+                           basis digest stays).
+- refresh_note(...)      : human-only; accept one edited note as the
+                           new basis of its records (a dry run by
+                           default).
 - render_diagram_text(...) : answer one entity's decisions and
                            checkpoints as Mermaid text (a flow of the
                            replacement lines with their checkpoints, or
@@ -60,8 +67,9 @@ the dump passed.
 
 The CLI rides the same operations: `sieve-recall remember | recall |
 checkpoint | resume | confirm | forget | close | reopen | checkpoints |
-entities | doctor | prune | diagram | export | backup | check | dump |
-import | rename-entity | forget-entity`. Exit codes: 0 = ok, 1 = notice (a
+entities | doctor | prune | relink | refresh | diagram | export | backup |
+check | dump | import | rename-entity | forget-entity`. Exit codes:
+0 = ok, 1 = notice (a
 write was masked, or a read saw `modified`, `missing` or `unverified`
 drift, or the doctor answered findings), 2 = error.
 
@@ -92,7 +100,7 @@ from pathlib import Path
 
 import sieve_redact
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 DEFAULT_DB_PATH = Path.home() / ".sieve-tray" / "memory.db"
 
@@ -500,10 +508,14 @@ def _resolve_note_path(root, rel_path):
     return real
 
 
-def _check_note(root, rel_path):
-    """Validate one optional note link; return (rel_path, sha256)."""
+def _check_note_form(root, rel_path):
+    """Validate the path form of one note link against the root.
+
+    Returns the relative path; the unlinked marker (`None` or the empty
+    string) rides back as `None`.  A malformed form answers
+    `path_not_allowed`, a missing root too."""
     if rel_path is None or rel_path == "":
-        return "", ""
+        return None
     if root is None:
         raise RecallError("path_not_allowed")
     if (
@@ -517,6 +529,14 @@ def _check_note(root, rel_path):
     elements = rel_path.split("/")
     if any(element == "" or element == ".." for element in elements):
         raise RecallError("path_not_allowed")
+    return rel_path
+
+
+def _check_note(root, rel_path):
+    """Validate one optional note link; return (rel_path, sha256)."""
+    rel_path = _check_note_form(root, rel_path)
+    if rel_path is None:
+        return "", ""
     real = _resolve_note_path(root, rel_path)
     if not os.path.isfile(real):
         raise RecallError("target_not_found")
@@ -2490,6 +2510,273 @@ def prune_db(db, *, before, actor, apply=False):
 
 
 # ---------------------------------------------------------------------------
+# 0.9.0: relink and refresh (the human's drift repairs)
+
+
+def _root_note_files(root):
+    """Every regular file under the root as (real_path, rel_path), in
+    the sorted walk order (the folders and the files sort by name at
+    every level).  The dot-named folders and the symbolic links ride
+    out; the read is the same streaming digest the note basis uses."""
+    root_real = os.path.realpath(os.fspath(root))
+    pairs = []
+    for dirpath, dirnames, filenames in os.walk(root_real):
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if not name.startswith(".")
+            and not os.path.islink(os.path.join(dirpath, name))
+        )
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root_real)
+            if os.sep != "/":
+                rel = rel.replace(os.sep, "/")
+            pairs.append((full, rel))
+    return pairs
+
+
+def _linked_records(conn):
+    """Every record's note link as (kind, id, rel_path, sha, root_id),
+    decisions before checkpoints, ascending by id."""
+    rows = []
+    for kind, table, path_column, sha_column in (
+        ("decision", "decisions", "note_rel_path", "note_sha256"),
+        ("checkpoint", "checkpoints", "prompt_note_path",
+         "prompt_note_sha256"),
+    ):
+        for row in conn.execute(
+            f"SELECT id, root_id, {path_column}, {sha_column}"
+            f" FROM {table}"
+        ):
+            rows.append((kind, row[0], row[2], row[3], row[1]))
+    return rows
+
+
+def _drift_after(root, records, planned_paths, planned_shas):
+    """The audit counts after the planned repair rides: every record's
+    drift word over the repaired link (the unlinked included)."""
+    counts = {state: 0 for state in DRIFT_STATES}
+    for kind, record_id, rel_path, sha, root_id in records:
+        rel_path = planned_paths.get((kind, record_id), rel_path)
+        sha = planned_shas.get((kind, record_id), sha)
+        counts[_drift_status(root, root_id, rel_path, sha)] += 1
+    return counts
+
+
+def relink_notes(db, *, root, actor, from_path=None, to_path=None,
+                 auto=False, apply=False):
+    """Rebind the note links of the moved notes (human-only; 0.9.0).
+
+    `from_path`/`to_path` rebind every record linked to `from_path` -
+    the decisions' `note_rel_path` and the checkpoints'
+    `prompt_note_path` - to `to_path`.  `auto=True` answers the
+    missing links instead: every link whose note is gone rides the one
+    file under the root whose bytes hash to the recorded basis digest,
+    when that file is exactly one; a link with none or with two or
+    more candidates stays and rides `unmatched`.  The basis digest
+    stays whatever the call does, so a rebound link answers `fresh`
+    when the new note carries the recorded content and `modified` when
+    it does not - the edited notes wait for `refresh_note`.  The
+    candidate walk skips the dot-named folders and the symbolic links
+    and reads every file the way the note basis does.
+
+    The dry run (the default) changes nothing; `apply=True` writes
+    every new link at once or nothing.  The answer carries the mode
+    (`dry_run`/`applied`), the moves grouped by the old and the new
+    path with the record ids ascending, the unmatched links grouped by
+    the old path with their candidate counts, and the audit counts
+    after the planned repair - computed for the dry run too.  A
+    missing memory answers `db_unusable` and is never created; a path
+    outside the root answers `path_not_allowed`, a missing `to_path`
+    file or an unlinked `from_path` answers `target_not_found`, and
+    `from_path == to_path` answers the command line's own word."""
+    _require_human(actor)
+    if root is None:
+        raise RecallError("path_not_allowed")
+    if auto and (from_path is not None or to_path is not None):
+        raise TypeError("auto takes no from_path or to_path")
+    if not auto and (from_path is None or to_path is None):
+        raise TypeError("relink needs from_path and to_path, or auto")
+    if from_path is not None and from_path == to_path:
+        raise TypeError("from_path and to_path must differ")
+    _check_read_path(db, root)
+    if not auto:
+        from_path = _check_note_form(root, from_path)
+        to_path = _check_note_form(root, to_path)
+        if from_path is None or to_path is None:
+            raise RecallError("path_not_allowed")
+        real_to = _resolve_note_path(root, to_path)
+        if not os.path.isfile(real_to):
+            raise RecallError("target_not_found")
+    conn = _connect_readonly(db)
+    try:
+        records = _linked_records(conn)
+    finally:
+        conn.close()
+    if auto:
+        moves, unmatched = _auto_moves(root, records)
+    else:
+        bound = [record for record in records
+                 if record[2] == from_path]
+        if not bound:
+            raise RecallError("target_not_found")
+        moves = [{
+            "from": from_path,
+            "to": to_path,
+            "decisions": sorted(r[1] for r in bound
+                                if r[0] == "decision"),
+            "checkpoints": sorted(r[1] for r in bound
+                                  if r[0] == "checkpoint"),
+        }]
+        unmatched = []
+    planned_paths = {}
+    for move in moves:
+        for record_id in move["decisions"]:
+            planned_paths[("decision", record_id)] = move["to"]
+        for record_id in move["checkpoints"]:
+            planned_paths[("checkpoint", record_id)] = move["to"]
+    after = _drift_after(root, records, planned_paths, {})
+    mode = "applied" if apply else "dry_run"
+    if apply and moves:
+        conn = _connect(db, root)
+        try:
+            with conn:
+                for move in moves:
+                    for table, column, kind in (
+                        ("decisions", "note_rel_path", "decision"),
+                        ("checkpoints", "prompt_note_path", "checkpoint"),
+                    ):
+                        ids = move["decisions" if kind == "decision"
+                                   else "checkpoints"]
+                        if ids:
+                            placeholders = ",".join("?" * len(ids))
+                            conn.execute(
+                                f"UPDATE {table} SET {column} = ?"
+                                f" WHERE id IN ({placeholders})",
+                                (move["to"], *ids),
+                            )
+        finally:
+            conn.close()
+    return {"mode": mode, "moves": moves, "unmatched": unmatched,
+            "after": after}
+
+
+def _auto_moves(root, records):
+    """The missing links and their content matches: the moves grouped
+    by the old and the new path, the unmatched entries grouped by the
+    old path with their candidate counts.  A link rides a move only
+    when every record of its path group sees the same single
+    candidate."""
+    missing = {}
+    for kind, record_id, rel_path, sha, root_id in records:
+        if not rel_path:
+            continue
+        if _drift_status(root, root_id, rel_path, sha) != "missing":
+            continue
+        missing.setdefault(rel_path, {"decisions": [], "checkpoints": [],
+                                      "shas": set()})
+        missing[rel_path]["decisions" if kind == "decision"
+                          else "checkpoints"].append(record_id)
+        missing[rel_path]["shas"].add(sha)
+    files = _root_note_files(root)
+    index = {}
+    for real, rel in files:
+        index.setdefault(_file_sha256(real), []).append(rel)
+    moves = []
+    unmatched = []
+    for rel_path in sorted(missing):
+        group = missing[rel_path]
+        cands = [index.get(sha, []) for sha in sorted(group["shas"])]
+        first = cands[0]
+        if len(cands) == 1 and len(first) == 1:
+            moves.append({
+                "from": rel_path,
+                "to": first[0],
+                "decisions": sorted(group["decisions"]),
+                "checkpoints": sorted(group["checkpoints"]),
+            })
+        else:
+            unmatched.append({
+                "path": rel_path,
+                "candidates": len(first),
+                "decisions": sorted(group["decisions"]),
+                "checkpoints": sorted(group["checkpoints"]),
+            })
+    return moves, unmatched
+
+
+def refresh_note(db, *, root, actor, note, apply=False):
+    """Accept one edited note as the new basis (human-only; 0.9.0).
+
+    Every record linked to `note` whose drift word answers `modified`
+    takes the note's present digest as the recorded basis - the
+    confirmation that a person read the edited note.  The `fresh`
+    records of the same note stay, and the missing and the unverified
+    ones too.  The dry run (the default) changes nothing; `apply=True`
+    writes every new digest at once or nothing.  The answer carries
+    the mode (`dry_run`/`applied`), the note path, the record ids
+    ascending and the audit counts after the refresh - computed for
+    the dry run too, so an empty answer rides the present counts.  A
+    missing memory answers `db_unusable` and is never created; a note
+    outside the root answers `path_not_allowed`, a missing note file
+    answers `target_not_found`."""
+    _require_human(actor)
+    if root is None:
+        raise RecallError("path_not_allowed")
+    _check_read_path(db, root)
+    note = _check_note_form(root, note)
+    if note is None:
+        raise RecallError("path_not_allowed")
+    real = _resolve_note_path(root, note)
+    if not os.path.isfile(real):
+        raise RecallError("target_not_found")
+    conn = _connect_readonly(db)
+    try:
+        records = _linked_records(conn)
+    finally:
+        conn.close()
+    bound = [record for record in records
+             if record[2] == note
+             and _drift_status(root, record[4], record[2],
+                               record[3]) == "modified"]
+    decision_ids = sorted(r[1] for r in bound if r[0] == "decision")
+    checkpoint_ids = sorted(r[1] for r in bound if r[0] == "checkpoint")
+    new_sha = _file_sha256(real)
+    planned_shas = {}
+    for record_id in decision_ids:
+        planned_shas[("decision", record_id)] = new_sha
+    for record_id in checkpoint_ids:
+        planned_shas[("checkpoint", record_id)] = new_sha
+    after = _drift_after(root, records, {}, planned_shas)
+    mode = "applied" if apply else "dry_run"
+    if apply and bound:
+        conn = _connect(db, root)
+        try:
+            with conn:
+                if decision_ids:
+                    placeholders = ",".join("?" * len(decision_ids))
+                    conn.execute(
+                        f"UPDATE decisions SET note_sha256 = ?"
+                        f" WHERE id IN ({placeholders})",
+                        (new_sha, *decision_ids),
+                    )
+                if checkpoint_ids:
+                    placeholders = ",".join("?" * len(checkpoint_ids))
+                    conn.execute(
+                        f"UPDATE checkpoints"
+                        f" SET prompt_note_sha256 = ?"
+                        f" WHERE id IN ({placeholders})",
+                        (new_sha, *checkpoint_ids),
+                    )
+        finally:
+            conn.close()
+    return {"mode": mode, "note": note, "decisions": decision_ids,
+            "checkpoints": checkpoint_ids, "after": after}
+
+
+# ---------------------------------------------------------------------------
 # 0.6.0: the diagram (the read-only Mermaid text of one entity)
 
 
@@ -3939,6 +4226,22 @@ def build_argparser():
     sub.add_argument("--before", required=True, metavar="YYYY-MM-DD")
     sub.add_argument("--apply", action="store_true")
 
+    sub = subs.add_parser("relink", parents=[common],
+                          help="rebind the note links of the moved notes"
+                               " (human; a dry run unless --apply)")
+    sub.add_argument("from_path", nargs="?", default=None, metavar="FROM")
+    sub.add_argument("to_path", nargs="?", default=None, metavar="TO")
+    sub.add_argument("--auto", action="store_true",
+                     help="rebind every missing link to the one file"
+                          " whose content matches the recorded basis")
+    sub.add_argument("--apply", action="store_true")
+
+    sub = subs.add_parser("refresh", parents=[common],
+                          help="accept one edited note as the new basis"
+                               " (human; a dry run unless --apply)")
+    sub.add_argument("--note", required=True, metavar="PATH")
+    sub.add_argument("--apply", action="store_true")
+
     sub = subs.add_parser("audit", parents=[common],
                           help="count every record by its drift word")
     sub = subs.add_parser("stats", parents=[common],
@@ -4231,6 +4534,44 @@ def _run_command(args):
             db,
             before=args.before,
             actor=args.actor,
+            apply=bool(args.apply),
+        )
+    elif args.command == "relink":
+        _require_human(args.actor)
+        if args.root is None:
+            raise _OptionError("invalid_option")
+        if args.auto:
+            if args.from_path is not None or args.to_path is not None:
+                raise _OptionError("invalid_option")
+            result = relink_notes(
+                db,
+                root=args.root,
+                actor=args.actor,
+                auto=True,
+                apply=bool(args.apply),
+            )
+        else:
+            if args.from_path is None or args.to_path is None:
+                raise _OptionError("invalid_option")
+            if args.from_path == args.to_path:
+                raise _OptionError("invalid_option")
+            result = relink_notes(
+                db,
+                root=args.root,
+                actor=args.actor,
+                from_path=args.from_path,
+                to_path=args.to_path,
+                apply=bool(args.apply),
+            )
+    elif args.command == "refresh":
+        _require_human(args.actor)
+        if args.root is None:
+            raise _OptionError("invalid_option")
+        result = refresh_note(
+            db,
+            root=args.root,
+            actor=args.actor,
+            note=args.note,
             apply=bool(args.apply),
         )
     elif args.command == "export":
@@ -4748,6 +5089,9 @@ def main(argv=None):
                 "utf-8")
         )
     elif args.command == "changes":
+        text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+        _write_out(text.encode("utf-8"))
+    elif args.command in ("relink", "refresh"):
         text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
         _write_out(text.encode("utf-8"))
     elif args.command == "resume" and args.format == "md":
